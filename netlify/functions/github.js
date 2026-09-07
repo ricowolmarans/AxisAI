@@ -15,7 +15,10 @@ exports.handler = async (event) => {
     }
 
     const resource = event.queryStringParameters?.resource || "notifications";
-    const url = `https://api.github.com/${resource}`;
+    const isRepos = resource === "user/repos";
+    const url = isRepos
+      ? `https://api.github.com/${resource}?sort=updated&direction=desc&per_page=100&affiliation=owner,collaborator,organization_member`
+      : `https://api.github.com/${resource}`;
     const res = await fetch(url, { headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json" } });
     const data = await res.json();
 
