@@ -104,7 +104,26 @@ try {
   .chat-messages{width:100%;max-width:640px;flex:1;overflow-y:auto;padding:0 20px;display:flex;flex-direction:column;gap:12px;margin:0 auto;}
   .msg{max-width:85%;padding:10px 14px;font-size:13px;line-height:1.6;}
   .msg.user{align-self:flex-end;background:var(--teal-dim);border:1px solid var(--teal);}
-  .msg.ai{align-self:flex-start;background:var(--panel);border:1px solid var(--line);white-space:pre-wrap;}
+  .msg.ai{align-self:flex-start;background:var(--panel);border:1px solid var(--line);}
+  .msg.ai h1,.msg.ai h2,.msg.ai h3{font-family:'Syne',sans-serif;margin:0 0 8px;color:var(--teal);}
+  .msg.ai h1{font-size:20px}.msg.ai h2{font-size:17px}.msg.ai h3{font-size:15px}
+  .msg.ai p{margin:0 0 10px}.msg.ai p:last-child{margin-bottom:0}
+  .msg.ai ul,.msg.ai ol{margin:0 0 10px 20px}.msg.ai li{margin:3px 0}
+  .inline-code{background:var(--bg);border:1px solid var(--line);padding:1px 4px;color:var(--teal);}
+  .code-wrap{background:var(--bg);border:1px solid var(--line);margin:8px 0 10px;overflow:hidden;}
+  .code-head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 8px;color:var(--dim);font-size:10px;text-transform:uppercase;}
+  .code-copy{background:transparent;border:1px solid var(--line);color:var(--teal);padding:3px 7px;font:inherit;cursor:pointer;text-transform:none;}
+  .code-copy:hover{background:var(--teal-dim);}.code-wrap pre{margin:0;padding:10px;overflow-x:auto;white-space:pre;font:12px/1.5 'Share Tech Mono',monospace;}
+  .quick-actions{width:100%;max-width:640px;margin:0 auto 7px;padding:0 20px;display:flex;gap:6px;justify-content:flex-end;}
+  .quick-btn{background:transparent;border:1px solid var(--line);color:var(--dim);padding:5px 8px;font:10px 'Share Tech Mono',monospace;cursor:pointer;}
+  .quick-btn:hover{border-color:var(--teal);color:var(--teal);}
+  .interactive-card{border:1px solid var(--teal);background:var(--bg);padding:12px;margin:4px 0 10px;}
+  .interactive-card h3{margin-bottom:6px}.card-description{color:var(--dim);font-size:12px;margin-bottom:10px;}
+  .quiz-question{margin:12px 0;padding-top:10px;border-top:1px solid var(--line);}.quiz-question:first-of-type{border-top:0;padding-top:0;}
+  .quiz-question p{margin-bottom:6px;font-weight:bold;}.choice-label{display:block;margin:5px 0;color:var(--text);cursor:pointer;}
+  .choice-label input{accent-color:var(--teal);margin-right:6px;}.quiz-result{margin-top:10px;color:var(--teal);}.quiz-explanation{color:var(--dim);font-size:12px;margin-top:4px;}
+  .questionnaire-field{display:flex;flex-direction:column;gap:4px;margin:10px 0;}.questionnaire-field label{font-size:12px;color:var(--text);}.questionnaire-field input,.questionnaire-field textarea,.questionnaire-field select{background:var(--panel);border:1px solid var(--line);color:var(--text);padding:7px;font:12px 'Share Tech Mono',monospace;}.questionnaire-field textarea{min-height:70px;resize:vertical;}.questionnaire-field input:focus,.questionnaire-field textarea:focus,.questionnaire-field select:focus{border-color:var(--teal);outline:none;}.questionnaire-option{font-size:12px;color:var(--text);margin:4px 0;}.questionnaire-option input{accent-color:var(--teal);margin-right:6px;}
+  .questionnaire-legend{font-size:12px;color:var(--text);}.questionnaire-error{font-size:11px;color:var(--red);}
 
   .input-bar{width:100%;max-width:640px;margin:0 auto 16px;padding:0 20px;display:flex;gap:8px;align-items:center;}
   .attach-btn{background:var(--panel);border:1px solid var(--line);color:var(--text);font-size:16px;width:38px;height:38px;flex-shrink:0;cursor:pointer;}
@@ -207,6 +226,10 @@ try {
       </div>
       <div class="chat-messages" id="chatMessages" style="display:none;"></div>
       <div class="attach-preview" id="attachPreview" style="display:none;"></div>
+      <div class="quick-actions" aria-label="Prompt templates">
+        <button class="quick-btn" id="quizAction" type="button">Quiz</button>
+        <button class="quick-btn" id="questionnaireAction" type="button">Questionnaire</button>
+      </div>
       <div class="input-bar">
         <input type="file" id="fileInput" style="display:none;" multiple>
         <button class="attach-btn" id="attachBtn" title="Attach file">📎</button>
@@ -663,14 +686,162 @@ function showGreeting(){
   chatBody.style.display = 'flex';
 }
 
+function appendInlineMarkdown(parent, text){
+  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_)/g;
+  let last = 0, match;
+  while ((match = pattern.exec(text))) {
+    if (match.index > last) parent.appendChild(document.createTextNode(text.slice(last, match.index)));
+    const token = match[0], node = document.createElement(token[0] === '`' ? 'code' : (token.startsWith('**') || token.startsWith('__') ? 'strong' : 'em'));
+    node.className = token[0] === '`' ? 'inline-code' : '';
+    node.textContent = token.replace(/^(`|\*\*|__|\*|_)|(`|\*\*|__|\*|_)$/g, '');
+    parent.appendChild(node); last = pattern.lastIndex;
+  }
+  if (last < text.length) parent.appendChild(document.createTextNode(text.slice(last)));
+}
+
+function appendMarkdownText(parent, text){
+  const lines = text.replace(/\r/g, '').split('\n');
+  let paragraph = [], list = null;
+  const flushParagraph = () => { if (!paragraph.length) return; const p = document.createElement('p'); appendInlineMarkdown(p, paragraph.join(' ')); parent.appendChild(p); paragraph = []; };
+  const closeList = () => { if (list) { parent.appendChild(list); list = null; } };
+  lines.forEach(line => {
+    const heading = /^(#{1,3})\s+(.+)$/.exec(line.trim());
+    const bullet = /^\s*[-*]\s+(.+)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.+)$/.exec(line);
+    if (heading) { flushParagraph(); closeList(); const h = document.createElement('h' + heading[1].length); appendInlineMarkdown(h, heading[2]); parent.appendChild(h); }
+    else if (bullet || numbered) { flushParagraph(); const wanted = numbered ? 'ol' : 'ul'; if (!list || list.tagName.toLowerCase() !== wanted) { closeList(); list = document.createElement(wanted); } const li = document.createElement('li'); appendInlineMarkdown(li, (bullet || numbered)[1]); list.appendChild(li); }
+    else if (!line.trim()) { flushParagraph(); closeList(); }
+    else { closeList(); paragraph.push(line.trim()); }
+  });
+  flushParagraph(); closeList();
+}
+
+function appendCodeBlock(parent, language, code){
+  const wrap = document.createElement('div'); wrap.className = 'code-wrap';
+  const head = document.createElement('div'); head.className = 'code-head';
+  const label = document.createElement('span'); label.textContent = language || 'code';
+  const copy = document.createElement('button'); copy.type = 'button'; copy.className = 'code-copy'; copy.textContent = 'Copy'; copy.setAttribute('aria-label', 'Copy ' + (language || 'code'));
+  copy.addEventListener('click', async () => { try { await navigator.clipboard.writeText(code); copy.textContent = 'Copied'; setTimeout(() => { copy.textContent = 'Copy'; }, 1200); } catch (_) { copy.textContent = 'Copy unavailable'; } });
+  head.append(label, copy);
+  const pre = document.createElement('pre'); const codeNode = document.createElement('code'); codeNode.textContent = code; pre.appendChild(codeNode);
+  wrap.append(head, pre); parent.appendChild(wrap);
+}
+
+function validQuiz(value){
+  return value && typeof value === 'object' && typeof value.title === 'string' && value.title.trim() && value.title.length <= 200 && Array.isArray(value.questions) && value.questions.length > 0 && value.questions.length <= 10 && value.questions.every(q => q && typeof q.question === 'string' && q.question.trim() && q.question.length <= 1000 && Array.isArray(q.choices) && q.choices.length >= 2 && q.choices.length <= 6 && q.choices.every(choice => typeof choice === 'string' && choice.trim() && choice.length <= 300) && Number.isInteger(q.answerIndex) && q.answerIndex >= 0 && q.answerIndex < q.choices.length && (q.explanation === undefined || typeof q.explanation === 'string' && q.explanation.length <= 1000));
+}
+function validQuestionnaire(value){
+  const types = ['text','textarea','email','date','select','radio','checkbox','multiselect'];
+  const optionTypes = ['select','radio','multiselect'];
+  if (!value || typeof value !== 'object' || typeof value.title !== 'string' || !value.title.trim() || value.title.length > 200 || (value.description !== undefined && (typeof value.description !== 'string' || value.description.length > 1000)) || !Array.isArray(value.fields) || value.fields.length < 1 || value.fields.length > 20) return false;
+  const names = value.fields.map(field => field?.name);
+  if (new Set(names).size !== names.length) return false;
+  return value.fields.every(field => {
+    if (!field || typeof field.name !== 'string' || !/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(field.name) || typeof field.label !== 'string' || !field.label.trim() || field.label.length > 300 || !types.includes(field.type) || (field.required !== undefined && typeof field.required !== 'boolean')) return false;
+    if (!optionTypes.includes(field.type)) return true;
+    return Array.isArray(field.options) && field.options.length >= 1 && field.options.length <= 12 && field.options.every(option => typeof option === 'string' && option.length <= 200);
+  });
+}
+function appendQuiz(parent, quiz){
+  const card = document.createElement('div'); card.className = 'interactive-card';
+  const title = document.createElement('h3'); title.textContent = quiz.title; card.appendChild(title);
+  if (typeof quiz.instructions === 'string' && quiz.instructions) { const d = document.createElement('div'); d.className = 'card-description'; d.textContent = quiz.instructions; card.appendChild(d); }
+  const form = document.createElement('form');
+  quiz.questions.forEach((q, qi) => { const section = document.createElement('div'); section.className = 'quiz-question'; const prompt = document.createElement('p'); prompt.textContent = (qi + 1) + '. ' + q.question; section.appendChild(prompt); q.choices.forEach((choice, ci) => { const label = document.createElement('label'); label.className = 'choice-label'; const input = document.createElement('input'); input.type = 'radio'; input.name = 'quiz-' + qi; input.value = String(ci); input.required = true; label.append(input, document.createTextNode(choice)); section.appendChild(label); }); form.appendChild(section); });
+  const button = document.createElement('button'); button.type = 'submit'; button.className = 'btn-sm'; button.textContent = 'Check answers';
+  const result = document.createElement('div'); result.className = 'quiz-result'; form.append(button, result);
+  form.addEventListener('submit', e => {
+    e.preventDefault();
+    let score = 0;
+    quiz.questions.forEach((question, index) => {
+      const picked = form.querySelector('input[name="quiz-' + index + '"]:checked');
+      if (picked && Number(picked.value) === question.answerIndex) score++;
+    });
+    result.textContent = 'Score: ' + score + '/' + quiz.questions.length;
+    quiz.questions.forEach((question, index) => {
+      const picked = form.querySelector('input[name="quiz-' + index + '"]:checked');
+      const note = document.createElement('div'); note.className = 'quiz-explanation';
+      note.textContent = (index + 1) + '. ' + (picked && Number(picked.value) === question.answerIndex ? 'Correct.' : 'Correct answer: ' + question.choices[question.answerIndex] + '.') + (question.explanation ? ' ' + question.explanation : '');
+      result.appendChild(note);
+    });
+    button.disabled = true; button.textContent = 'Submitted';
+  });
+  card.appendChild(form); parent.appendChild(card);
+}
+function appendQuestionnaire(parent, questionnaire){
+  const card = document.createElement('div'); card.className = 'interactive-card';
+  const title = document.createElement('h3'); title.textContent = questionnaire.title; card.appendChild(title);
+  if (typeof questionnaire.description === 'string' && questionnaire.description) { const description = document.createElement('div'); description.className = 'card-description'; description.textContent = questionnaire.description; card.appendChild(description); }
+  const form = document.createElement('form');
+  const multiSelectErrors = new Map();
+  const idPrefix = 'form-' + Math.random().toString(36).slice(2, 10);
+  questionnaire.fields.forEach((field, index) => {
+    const wrap = document.createElement('div'); wrap.className = 'questionnaire-field';
+    const fieldId = idPrefix + '-' + index;
+    if (['text','textarea','email','date','select'].includes(field.type)) {
+      const label = document.createElement('label'); label.textContent = field.label + (field.required ? ' *' : ''); label.htmlFor = fieldId;
+      if (field.type === 'select') {
+        const select = document.createElement('select'); select.id = fieldId; select.name = field.name; select.required = !!field.required;
+        const blank = document.createElement('option'); blank.value = ''; blank.textContent = 'Select…'; select.appendChild(blank);
+        field.options.forEach(optionValue => { const option = document.createElement('option'); option.value = optionValue; option.textContent = optionValue; select.appendChild(option); });
+        wrap.append(label, select);
+      } else {
+        const input = document.createElement(field.type === 'textarea' ? 'textarea' : 'input');
+        input.id = fieldId; input.name = field.name; input.required = !!field.required;
+        if (field.type !== 'textarea') input.type = field.type;
+        wrap.append(label, input);
+      }
+    } else if (field.type === 'checkbox') {
+      const label = document.createElement('label'); label.className = 'questionnaire-option';
+      const checkbox = document.createElement('input'); checkbox.type = 'checkbox'; checkbox.id = fieldId; checkbox.name = field.name; checkbox.value = 'true'; checkbox.required = !!field.required;
+      label.append(checkbox, document.createTextNode(field.label + (field.required ? ' *' : ''))); wrap.appendChild(label);
+    } else {
+      const groupLabel = document.createElement('div'); groupLabel.className = 'questionnaire-legend'; groupLabel.textContent = field.label + (field.required ? ' *' : ''); wrap.appendChild(groupLabel);
+      field.options.forEach((optionValue, optionIndex) => {
+        const optionLabel = document.createElement('label'); optionLabel.className = 'questionnaire-option';
+        const input = document.createElement('input'); input.type = field.type === 'radio' ? 'radio' : 'checkbox'; input.name = field.name; input.value = optionValue;
+        input.required = field.type === 'radio' && !!field.required && optionIndex === 0;
+        optionLabel.append(input, document.createTextNode(optionValue)); wrap.appendChild(optionLabel);
+      });
+      if (field.type === 'multiselect' && field.required) {
+        const error = document.createElement('div'); error.className = 'questionnaire-error'; error.hidden = true; error.textContent = 'Select at least one option.'; wrap.appendChild(error);
+        wrap.addEventListener('change', () => { if (wrap.querySelector('input:checked')) error.hidden = true; });
+        multiSelectErrors.set(field.name, { wrap, error });
+      }
+    }
+    form.appendChild(wrap);
+  });
+  const button = document.createElement('button'); button.type = 'submit'; button.className = 'btn-sm'; button.textContent = 'Send responses'; form.appendChild(button);
+  form.addEventListener('submit', e => {
+    const missing = questionnaire.fields.find(field => field.type === 'multiselect' && field.required && !form.querySelectorAll('input[name="' + field.name + '"]:checked').length);
+    if (missing) {
+      e.preventDefault(); const error = multiSelectErrors.get(missing.name)?.error; if (error) error.hidden = false;
+      return;
+    }
+    e.preventDefault();
+    const answers = questionnaire.fields.map(field => {
+      let answer;
+      if (field.type === 'checkbox') answer = !!form.querySelector('input[name="' + field.name + '"]')?.checked;
+      else if (field.type === 'multiselect') answer = Array.from(form.querySelectorAll('input[name="' + field.name + '"]:checked')).map(input => input.value);
+      else if (field.type === 'radio') answer = form.querySelector('input[name="' + field.name + '"]:checked')?.value || '';
+      else answer = form.querySelector('[name="' + field.name + '"]')?.value || '';
+      return { question: field.label, answer };
+    });
+    chatInput.value = 'Questionnaire responses for "' + questionnaire.title + '":\n' + JSON.stringify(answers, null, 2);
+    handleSend(); button.disabled = true; button.textContent = 'Sent';
+  });
+  card.appendChild(form); parent.appendChild(card);
+}
+function renderAssistantContent(container, text){
+  container.innerHTML = ''; const source = String(text || ''); const fence = /```([^\n]*)\n([\s\S]*?)\n?```/g; let last = 0, match;
+  while ((match = fence.exec(source))) { if (match.index > last) appendMarkdownText(container, source.slice(last, match.index)); const language = match[1].trim(), code = match[2]; let parsed = null; if (language === 'axis-quiz' || language === 'axis-questionnaire') { try { parsed = JSON.parse(code); } catch (_) {} } if (language === 'axis-quiz' && validQuiz(parsed)) appendQuiz(container, parsed); else if (language === 'axis-questionnaire' && validQuestionnaire(parsed)) appendQuestionnaire(container, parsed); else appendCodeBlock(container, language, code); last = fence.lastIndex; }
+  if (last < source.length) appendMarkdownText(container, source.slice(last));
+}
 function renderMessage(role, text){
   if(chatMessages.style.display === 'none'){ chatBody.style.display = 'none'; chatMessages.style.display = 'flex'; }
-  const div = document.createElement('div');
-  div.className = 'msg ' + role;
-  div.textContent = text;
-  chatMessages.appendChild(div);
-  chatMessages.scrollTop = chatMessages.scrollHeight;
-  return div;
+  const div = document.createElement('div'); div.className = 'msg ' + role;
+  if (role === 'ai') renderAssistantContent(div, text); else div.textContent = text;
+  chatMessages.appendChild(div); chatMessages.scrollTop = chatMessages.scrollHeight; return div;
 }
 
 async function loadChatList(){
@@ -902,8 +1073,9 @@ async function handleSend(){
     });
     const data = await res.json();
     if(!res.ok) throw new Error(data.error || 'Request failed');
-    const replyText = data.reply + (data.usedContext ? '' : '\n\n(No connected sources yet — set them up in Integrations for grounded answers.)');
-    thinkingMsg.textContent = replyText;
+    const isInteractiveForm = /```axis-(?:quiz|questionnaire)\b/.test(data.reply);
+    const replyText = data.reply + (data.usedContext || isInteractiveForm ? '' : '\n\n(No connected sources yet — set them up in Integrations for grounded answers.)');
+    renderAssistantContent(thinkingMsg, replyText);
     currentMessages.push({ role: 'assistant', content: data.reply });
 
     await saveChatMessages(
@@ -921,6 +1093,9 @@ async function handleSend(){
 
 document.getElementById('sendBtn').addEventListener('click', handleSend);
 chatInput.addEventListener('keydown', e => { if(e.key === 'Enter') handleSend(); });
+function prefillPrompt(prompt){ chatInput.value = prompt; chatInput.focus(); chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length); }
+document.getElementById('quizAction').addEventListener('click', () => prefillPrompt('Create a short interactive quiz about the conversation so far. Return it as a fenced axis-quiz JSON block with a title, instructions, questions, choices, answerIndex, and explanations.'));
+document.getElementById('questionnaireAction').addEventListener('click', () => prefillPrompt('Create a practical questionnaire that helps clarify my goal. Return it as a fenced axis-questionnaire JSON block with a title, description, and fields using supported types and options where needed.'));
 
 
 } // end CONFIG_ERROR guard

@@ -12,6 +12,13 @@ const { getGoogleAccessToken } = require("./lib/google");
 const { getMicrosoftAccessToken } = require("./lib/microsoft");
 const { GROQ_IMAGE_MODEL } = require("./lib/vision");
 
+const RESPONSE_FORMAT_GUIDANCE = `Persistent response-format guidance:
+- For code, use fenced Markdown code blocks with a language identifier when known; never use raw HTML.
+- Only when explicitly asked for an interactive multiple-choice quiz, return exactly one fenced Markdown block labeled \`axis-quiz\` containing valid JSON, with no answer revealed in prose outside the block. Use this schema: {title:string, instructions?:string, questions:[{question:string, choices:string[], answerIndex:integer zero-based, explanation?:string}]}. Generate 2–10 questions and 2–6 choices per question.
+- Only when explicitly asked for an interactive questionnaire or form, return exactly one fenced Markdown block labeled \`axis-questionnaire\` containing valid JSON, with no raw HTML. Use this schema: {title:string, description?:string, fields:[{name:string, label:string, type:'text'|'textarea'|'email'|'date'|'select'|'radio'|'checkbox'|'multiselect', required?:boolean, options?:string[]}]}. Use options for select, radio, and multiselect fields.
+- Do not force quiz or questionnaire formats for unrelated requests; keep ordinary requests as plain chat.
+- Keep all JSON valid and follow the requested output format exactly.`;
+
 // Keyword -> source mapping. First match wins per source; add synonyms here
 // rather than in the fetch functions themselves.
 const SOURCE_KEYWORDS = {
@@ -325,7 +332,8 @@ exports.handler = async (event) => {
       signedUrls
     )
   }));
-  const outboundMessages = contextBlock ? [{ role: "system", content: contextBlock }, ...userMessages] : userMessages;
+  const systemContent = contextBlock ? `${RESPONSE_FORMAT_GUIDANCE}\n\n${contextBlock}` : RESPONSE_FORMAT_GUIDANCE;
+  const outboundMessages = [{ role: "system", content: systemContent }, ...userMessages];
 
   const endpoint = "https://api.groq.com/openai/v1/chat/completions";
   const key = process.env.GROQ_API_KEY;
