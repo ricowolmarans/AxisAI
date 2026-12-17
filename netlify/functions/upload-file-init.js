@@ -3,7 +3,7 @@
 //
 // Step 1 of the direct-to-Storage upload flow. Returns a short-lived signed
 // upload URL so the browser can PUT the raw file straight into Supabase
-// Storage — bypassing the Netlify Function body-size ceiling entirely
+// Storage — bypassing serverless function body-size ceilings entirely
 // (base64-through-the-function was inflating size ~33% and blowing past it
 // on anything but tiny files). Nothing is written to the DB here; that
 // happens in upload-file-finalize.js once the PUT succeeds.

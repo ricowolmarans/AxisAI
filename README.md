@@ -1,237 +1,115 @@
-# Axis AI — Netlify + Supabase backend
+# AxisAI — Netlify and Cloudflare deployment options
 
-An all-in-one AI workspace pulling Canvas, Gmail, Microsoft/Outlook, and
-Slack into one place, with AI (Groq / OpenRouter) chat grounded in your
-actual data. Every user logs in, connects their own accounts, and their
-credentials never leave Supabase except server-side, inside Netlify
-Functions, after their session is verified.
+AxisAI is a single-page AI workspace for chat, conversation history, file attachments, and connected services. This update keeps the existing dark/teal visual design and Supabase data model, repairs the attachment upload path, and adds a separate Cloudflare Workers deployment option alongside the existing Netlify setup.
 
-## Architecture
+Both hosts use the same Supabase project and the same API handler source. Deploying one does not deploy the other; each has its own configuration and environment variables.
 
-- **Netlify** hosts the static frontend and all backend logic (Netlify
-  Functions) — no separate server to run.
-- **Supabase** is the backend platform: Auth (email+password), Postgres
-  (all app data), RLS enforcing per-user isolation on every table that can
-  be read directly by the browser.
-- **Groq / OpenRouter** are the AI providers, called only from
-  `chat.js`, never from the browser.
-- Secrets (API keys, OAuth client secrets, service_role key) live only as
-  Netlify environment variables. User-specific OAuth tokens live only in
-  `integration_tokens`, which has **no RLS policy at all** — meaning even
-  the browser, using the logged-in user's own session, cannot read or write
-  that table. Only Netlify Functions (using the service_role key) can.
+## What is included
 
-## 1. Supabase setup
+- Sign-in, saved chats, AI chat through Groq or OpenRouter, and the existing integration cards for Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
+- Private file uploads directly to the Supabase `uploads` Storage bucket using a signed upload URL, followed by server-side metadata processing. Text and ZIP summaries and image analysis continue to feed chat context.
+- Netlify Functions using `netlify.toml` and `/api/*` redirects.
+- Cloudflare Workers with Static Assets using `wrangler.jsonc`; the Worker routes `/api/*` to the same handler modules while static files are served from `public/`.
+- A shared build step that injects public Supabase configuration and OAuth client IDs into the generated `public/index.html`. Service-role keys, provider secrets, and user integration tokens are not injected into the page.
 
-1. Create a project at supabase.com.
-2. SQL Editor → paste and run `supabase/schema.sql`. This creates:
-   `profiles`, `connected_accounts`, `integration_tokens`,
-   `integration_sync_logs`, `chats`, `messages`, `documents`, `ai_memory` —
-   all RLS-locked to each user's own rows (details on `integration_tokens`
-   above).
-3. Authentication → Providers → Email → turn off "Confirm email" to avoid
-   the free-tier email-sending limit entirely (accounts activate instantly).
-4. Project Settings → API → copy Project URL, anon key, and service_role
-   key. All three become Netlify environment variables (step 3 below) — none
-   of them need pasting into any file by hand. A small build step
-   (`build-inject.js`, wired up in `netlify.toml`) injects `SUPABASE_URL`
-   and `SUPABASE_ANON_KEY` into the page automatically on every deploy.
-5. (Optional, for `documents`) Storage → create a bucket, e.g. `user-files`,
-   private by default — the `documents` table just stores metadata pointing
-   into it; wiring an upload UI to it is a suggested next step, not done yet.
+## Supabase setup
 
-## 2. Deploy
+1. Create or select the Supabase project you want both deployments to use.
+2. Run `supabase/schema.sql` in the Supabase SQL editor. This creates the app tables and RLS policies, including `uploaded_files`.
+3. Create a **private** Storage bucket named `uploads`. The upload endpoints depend on this bucket.
+4. Restrict the bucket to the caller's own folder. The intended object path is `<user_id>/<timestamp>-<filename>`. If equivalent policies are not already present, run:
 
-```bash
-npm install -g netlify-cli
-cd axis-ai-netlify
-npm install
-netlify init
-netlify deploy --prod
-```
-Or connect the GitHub repo directly in the Netlify dashboard — either
-works, `netlify.toml` handles build settings automatically.
+   ```sql
+   create policy "Users manage their own upload files"
+     on storage.objects for all
+     using (bucket_id = 'uploads' and (storage.foldername(name))[1] = auth.uid()::text)
+     with check (bucket_id = 'uploads' and (storage.foldername(name))[1] = auth.uid()::text);
+   ```
 
-## 3. Netlify environment variables
+5. Copy the Supabase project URL, public anon key, and service-role key. Use the anon key only as a public build value; keep the service-role key server-side.
 
-| Variable | Used by | Notes |
-|---|---|---|
-| `SUPABASE_URL` | all functions + build step | same project URL, also injected into the frontend at build time |
-| `SUPABASE_ANON_KEY` | build step | injected into `public/index.html` at build time — never hand-pasted |
-| `SUPABASE_SERVICE_ROLE_KEY` | all functions | secret — bypasses RLS, server-side only |
-| `OPENROUTER_API_KEY` | chat.js | app-level, from openrouter.ai |
-| `GROQ_API_KEY` | chat.js | app-level, from console.groq.com |
-| `GOOGLE_CLIENT_ID` | gmail.js, chat.js, google-oauth-exchange.js | same value pasted into `public/index.html` |
-| `GOOGLE_CLIENT_SECRET` | gmail.js, chat.js, google-oauth-exchange.js | from the same Google Cloud OAuth Client |
-| `MS_CLIENT_ID` | outlook.js, chat.js, ms-oauth-exchange.js | same value pasted into `public/index.html` |
-| `MS_CLIENT_SECRET` | outlook.js, chat.js, ms-oauth-exchange.js | from the Azure App Registration |
-| `MS_REDIRECT_URI` | ms-oauth-exchange.js | `https://your-site.netlify.app/ms-callback.html` — must exactly match what's registered in Azure |
-| `GITHUB_CLIENT_ID` | github.js, chat.js, github-oauth-exchange.js | same value pasted into `public/index.html` |
-| `GITHUB_CLIENT_SECRET` | github-oauth-exchange.js | from the GitHub OAuth App |
-| `GITHUB_REDIRECT_URI` | github-oauth-exchange.js | `https://your-site.netlify.app/github-callback.html` — must exactly match the OAuth App's callback URL |
-| `NOTION_CLIENT_ID` | notion.js, chat.js, notion-oauth-exchange.js | same value pasted into `public/index.html` |
-| `NOTION_CLIENT_SECRET` | notion-oauth-exchange.js | from the Notion integration's OAuth tab |
-| `NOTION_REDIRECT_URI` | notion-oauth-exchange.js | `https://your-site.netlify.app/notion-callback.html` — must exactly match what's registered in Notion |
-| `CANVA_CLIENT_ID` | canva.js, canva-oauth-exchange.js | same value pasted into `public/index.html` |
-| `CANVA_CLIENT_SECRET` | canva.js, canva-oauth-exchange.js | from the Canva integration's Configuration tab |
-| `CANVA_REDIRECT_URI` | canva-oauth-exchange.js | `https://your-site.netlify.app/canva-callback.html` — must exactly match what's registered in Canva |
+The uploaded-file flow is: `/api/upload-file-init` creates a short-lived signed URL, the browser sends the raw file bytes directly to Supabase Storage, and `/api/upload-file-finalize` classifies the file and saves its metadata. This avoids sending base64 file bodies through a serverless function.
 
-Canvas domain/token and Slack token are entered per-user in the
-Integrations screen and saved via `save-credentials.js` — nothing to set
-as an env var for those. GitHub, Notion, and Canva are all click-to-authorize
-OAuth like Gmail/Outlook — no tokens to paste in, ever.
+## Environment variables
 
-## 4. Gmail — real OAuth, no redirect URL needed
+The same names are used by both deployment options. Keep local `.env` and `.dev.vars` files out of version control; `.gitignore` already excludes them.
 
-Uses Google's popup flow (`ux_mode: "popup"`, `redirect_uri: "postmessage"`),
-which returns the auth code via `postMessage` instead of a real redirect:
+| Variable | Frontend build | Server runtime | Purpose |
+|---|:---:|:---:|---|
+| `SUPABASE_URL` | Yes | Yes | Shared Supabase project URL |
+| `SUPABASE_ANON_KEY` | Yes | No | Public browser key |
+| `SUPABASE_SERVICE_ROLE_KEY` | No | Yes | Server-only Supabase access |
+| `OPENROUTER_API_KEY` | No | Yes | OpenRouter chat provider |
+| `GROQ_API_KEY` | No | Yes | Groq chat and image analysis |
+| `GOOGLE_CLIENT_ID` | Yes | Yes | Gmail OAuth client ID |
+| `GOOGLE_CLIENT_SECRET` | No | Yes | Gmail OAuth secret |
+| `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_REDIRECT_URI` | ID | Yes | Microsoft OAuth settings |
+| `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI` | ID | Yes | GitHub OAuth settings |
+| `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET`, `NOTION_REDIRECT_URI` | ID | Yes | Notion OAuth settings |
+| `CANVA_CLIENT_ID`, `CANVA_CLIENT_SECRET`, `CANVA_REDIRECT_URI` | ID | Yes | Canva OAuth settings |
 
-1. Google Cloud Console → OAuth Client ID (Application type: **Web application**).
-2. **Authorized JavaScript origins**: your site's URL + `http://localhost:8888`
-   for local dev. **Leave Authorized redirect URIs empty.**
-3. Scope needed: `https://www.googleapis.com/auth/gmail.readonly`
-4. Paste the Client ID into `GOOGLE_CLIENT_ID` in `public/index.html`
-   (public value, safe to expose) and set both `GOOGLE_CLIENT_ID` and
-   `GOOGLE_CLIENT_SECRET` as Netlify env vars.
+“ID” means the client ID is injected into the browser build and is public by design; its secret must remain server-side. Existing Google, Microsoft, and GitHub public client IDs are retained as build defaults, and deployment variables can override them. Add Notion and Canva client IDs if you use those integrations.
 
-## 5. Microsoft/Outlook — real OAuth, one small redirect page
+The front end reads the Supabase URL and anon key at build time. `build-inject.js` reads shell/CI values first, then `.env` and `.dev.vars`; it never loads `*_CLIENT_SECRET`, `SUPABASE_SERVICE_ROLE_KEY`, or provider API keys into the HTML.
 
-Microsoft's identity platform doesn't support Google's zero-redirect
-popup trick — it needs an actual redirect URI. `public/ms-callback.html`
-fills that role: a tiny static page on your own already-deployed site that
-just relays the auth code back via `postMessage` and closes itself. One
-URL to register, nothing extra to host.
+## Netlify option
 
-1. Azure Portal → App registrations → New registration.
-2. Platform: **Single-page application (SPA)** or **Web**, redirect URI:
-   `https://your-site.netlify.app/ms-callback.html`
-3. API permissions: `Mail.Read`, `User.Read`, `offline_access`, `Chat.Read`,
-   `Chat.ReadWrite`, `ChannelMessage.Read.All`, `ChannelMessage.Send`,
-   `Team.ReadBasic.All`, `Channel.ReadBasic.All`. The Chat/Channel scopes
-   power Teams (list chats, list channel messages, send messages) —
-   `ChannelMessage.Read.All` may need admin consent depending on the tenant.
-   If Teams was connected before this was added, disconnect and reconnect
-   Microsoft so the token picks up the new scopes.
-4. Certificates & secrets → new client secret.
-5. Paste the Application (client) ID into `MS_CLIENT_ID` in
-   `public/index.html`. Set `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, and
-   `MS_REDIRECT_URI` (the exact URL from step 2) as Netlify env vars.
+Netlify continues to use `netlify.toml`, `netlify/functions/`, and the existing `/api/*` redirect. Set the variables above in the Netlify site's environment settings; `SUPABASE_URL` and `SUPABASE_ANON_KEY` are required for a configured build.
 
-## 6. On Slack and Discord
-
-Discord's bot API cannot see personal DMs — bots only see channels/DMs
-they're explicitly added to. The only workaround is a "self-bot" user
-token, an explicit Discord ToS violation, so it isn't implemented.
-
-Slack DMs are readable legitimately with a Slack **user token**
-(`xoxp-...`, not a bot token) with `im:history` scope. Enter it in the
-Slack card in Integrations.
-
-## 7. Local dev
+For local development:
 
 ```bash
-netlify dev
+npm ci
+cp .env.example .env
+# Fill in the values in .env
+npm run dev:netlify
 ```
-Create a local `.env` file (already gitignored) with at least
-`SUPABASE_URL` and `SUPABASE_ANON_KEY` — `netlify dev` runs the build step
-automatically on startup, same as production, so local testing gets a
-properly-configured `public/index.html` too. Without it, the app just shows
-its "not configured" banner locally, same as it would in prod.
 
-## Migrating from the old single-table schema
+Connect the repository to Netlify for its normal build-and-deploy flow, or run `npm run deploy:netlify` from a linked Netlify project when you choose to deploy.
 
-If you already have data in the old `integrations` table, see the
-commented-out migration block at the bottom of `supabase/schema.sql` — it
-copies existing rows into the new normalized tables before you drop the
-old one.
+## Cloudflare option
 
----
+Cloudflare uses a separate Worker entry point (`cloudflare/worker.js`) and `wrangler.jsonc`. It is configured as a Worker with Static Assets, with Worker-first routing only for `/api/*`. The adapter translates requests into the existing handler event format, so the integration and chat logic is not duplicated.
 
-## Audit results (this update)
+For local development:
 
-### Files modified
-- `netlify/functions/lib/supabaseAdmin.js` — rewritten for the normalized
-  tables; added `verifyUser`, `getServiceToken`, `saveServiceToken`,
-  `upsertConnectedAccount`, `logSync`.
-- `netlify/functions/canvas.js`, `slack.js`, `gmail.js` — read from
-  `integration_tokens` via the new helpers, log every call to
-  `integration_sync_logs`.
-- `netlify/functions/google-oauth-exchange.js` — **security fix**: now
-  writes the refresh token directly to the DB server-side and never
-  returns it in the HTTP response (previously the browser received the
-  refresh token and wrote it itself).
-- `netlify/functions/chat.js` — context-gathering rewritten for the
-  normalized tables; added Outlook as a fourth context source.
-- `public/index.html` — Integrations UI rewritten to read
-  `connected_accounts` (safe metadata) instead of raw tokens, save
-  Canvas/Slack via `save-credentials.js` instead of direct table writes,
-  added the Microsoft card, added last-synced display, added profile
-  `full_name` lookup for the greeting.
-- `README.md`, `supabase/schema.sql` — this file and the full restructure.
+```bash
+npm ci
+cp .dev.vars.example .dev.vars
+# Fill in the values in .dev.vars
+npm run dev:cloudflare
+```
 
-### Files created
-- `netlify/functions/lib/microsoft.js` — Microsoft token refresh helper.
-- `netlify/functions/ms-oauth-exchange.js`, `netlify/functions/outlook.js`
-  — Microsoft OAuth exchange and Graph API mail reading.
-- `netlify/functions/save-credentials.js` — the only path Canvas/Slack
-  secrets take into the database now, always through a verified session.
-- `public/ms-callback.html` — static OAuth popup callback page.
+For a production Cloudflare deployment:
 
-### Security improvements
-1. **Closed a real exposure**: `integration_tokens` (refresh tokens, access
-   tokens) now has zero RLS policies, so it's unreachable by the anon key
-   entirely — only service_role (server-side) can touch it. Previously
-   secrets sat in a table the browser's own session could `SELECT` back.
-2. Split "safe to display" (`connected_accounts`: status, label, last sync)
-   from "secret" (`integration_tokens`) into separate tables — a genuine
-   defense-in-depth improvement, not just cosmetic.
-3. Google OAuth exchange no longer round-trips the refresh token through
-   the browser at all.
-4. Every integration call now logs to `integration_sync_logs`
-   (success/error + message), giving an audit trail per user per service.
+1. Add server runtime values in Cloudflare Worker **Settings → Variables and Secrets** (or with `npx wrangler secret put VARIABLE_NAME`). Include the Supabase service-role key, AI provider keys, OAuth client IDs/secrets, and each OAuth redirect URI. Keep secrets in Cloudflare, not in `wrangler.jsonc`.
+2. Supply `SUPABASE_URL` and `SUPABASE_ANON_KEY` to the build environment, along with any OAuth client IDs you want injected. A local `.env` file is supported for CLI builds; in CI, set them as build variables.
+3. Run `npm run deploy:cloudflare` from the project root. The script builds `public/index.html` and then invokes Wrangler.
 
-### Database improvements
-- Normalized single wide `integrations` table into
-  `connected_accounts` + `integration_tokens` + `integration_sync_logs` —
-  adding a future integration means one new `service` value, not a schema
-  migration.
-- Added `profiles` with an auto-create trigger on signup (`handle_new_user`)
-  — the app no longer has to special-case "no profile row yet."
-- Added `documents` and `ai_memory` tables, scaffolded and RLS-locked, not
-  yet wired into any UI — see below.
+`wrangler.jsonc` enables Node compatibility because the Cloudflare adapter reuses the repository's existing CommonJS function modules. No Cloudflare deployment has been run as part of these source changes.
 
-### Productivity improvements
-- Outlook added as a real context source alongside Canvas/Gmail/Slack, so
-  "what do I need to do today" can now actually reflect Microsoft mail too.
-- Dashboard integration cards now show last-synced time, not just
-  connected/not-connected.
+## OAuth callback URLs
 
-### Remaining issues (honest list, not fixed in this pass)
-- **No scheduled/background sync** — `last_sync_at` only updates when a
-  user manually hits Test or sends a chat message that happens to touch
-  that source. True periodic sync needs Netlify Scheduled Functions (cron)
-  writing into `integration_sync_logs` independent of user activity.
-- **No rate limiting** on the free-text model field in chat — a user could
-  point it at an expensive model repeatedly with no cost guardrail.
-- **CORS is wide open** (`Access-Control-Allow-Origin: *`) on all
-  functions. Low risk since every call still requires a valid Supabase JWT,
-  but tightening to your actual domain is cheap and strictly better.
-- **`ai_memory` and `documents` are scaffolded, not implemented** — no code
-  writes to `ai_memory` yet (no fact-extraction pipeline), and no upload UI
-  exists for `documents`/Storage.
-- **`integration_tokens.access_token`/`refresh_token` are stored as plain
-  text columns** in Postgres. Supabase's disk-level encryption covers this
-  reasonably, but genuine field-level encryption (e.g. `pgsodium`/Vault)
-  would be a step up if this ever handles more sensitive scopes than
-  read-only mail/DMs.
+Each deployment has its own public origin. Set each runtime `*_REDIRECT_URI` to that deployment's exact callback URL:
 
-### Recommended future enhancements
-- Netlify Scheduled Functions for real background sync + push-style
-  "what's new" notifications instead of pull-on-demand.
-- Wire `ai_memory`: after each chat, a lightweight extraction call that
-  writes durable facts ("prefers evening study sessions") for later recall.
-- Document upload → Supabase Storage → `documents` table → let the AI
-  reference uploaded files as chat context.
-- Per-user model/cost limits, since the model field is free text.
-- Field-level encryption for `integration_tokens` if scope creep ever adds
-  write-capable integrations.
+- Microsoft: `https://<site-host>/ms-callback.html`
+- GitHub: `https://<site-host>/github-callback.html`
+- Notion: `https://<site-host>/notion-callback.html`
+- Canva: `https://<site-host>/canva-callback.html`
+
+Register the corresponding origins and callback URLs with each provider. Google uses a popup flow, so its OAuth client needs the origin for each host (and `http://localhost:8888` for Netlify local development). If a provider's OAuth client permits only one callback URL, use separate provider clients for the Netlify and Cloudflare sites, and set each site's matching IDs, secrets, and redirect URI.
+
+Canvas and Slack credentials remain per-user and are saved from the Integrations screen. They are not app-wide deployment variables.
+
+## Build and verification commands
+
+```bash
+npm ci
+SUPABASE_URL=https://your-project.supabase.co SUPABASE_ANON_KEY=your-public-anon-key npm run build
+```
+
+The build writes `public/index.html`; it is generated and ignored by Git. For Netlify, the configured build command runs automatically. For Cloudflare, `npm run deploy:cloudflare` performs the build before deploying.
+
+## Existing app scope
+
+The existing tables for `ai_memory` and `documents` remain in the schema, but the source README identified their UI/workflows as unfinished. Periodic background sync is also not implemented; the integrations are queried on demand. This update preserves those current boundaries rather than adding new product features.

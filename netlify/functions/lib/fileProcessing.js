@@ -15,9 +15,8 @@ function classifyFile(filename, mimeType) {
 }
 
 // Extracts a zip's file listing plus a capped text preview of the readable
-// (non-binary) files inside it. Never writes to disk — everything happens
-// on the in-memory Buffer, which keeps this safe to run inside a Netlify
-// Function's short-lived, read-only-except-/tmp environment.
+// (non-binary) files inside it. Never writes to disk; parsing is in-memory,
+// so the same helper works in Netlify Functions and Cloudflare Workers.
 function extractZipSummary(buffer) {
   const zip = new AdmZip(buffer);
   const entries = zip.getEntries();

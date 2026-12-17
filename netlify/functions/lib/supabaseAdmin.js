@@ -1,11 +1,32 @@
 const { createClient } = require("@supabase/supabase-js");
 
-const supabaseAdmin = createClient(
-  process.env.SUPABASE_URL,
-  process.env.SUPABASE_SERVICE_ROLE_KEY
-);
+let adminClient;
+function getAdminClient() {
+  if (adminClient) return adminClient;
+  const url = process.env.SUPABASE_URL;
+  const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!url || !serviceRoleKey) {
+    throw new Error("SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY must be configured for server-side API functions.");
+  }
+  adminClient = createClient(url, serviceRoleKey, {
+    auth: { autoRefreshToken: false, persistSession: false, detectSessionInUrl: false }
+  });
+  return adminClient;
+}
 
-const CORS = { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" };
+// Defer client construction until the first API call so Cloudflare bindings
+// are available, while keeping the same process.env interface on Netlify.
+const supabaseAdmin = new Proxy({}, {
+  get(_target, property) {
+    const client = getAdminClient();
+    const value = client[property];
+    return typeof value === "function" ? value.bind(client) : value;
+  }
+});
+
+// The app calls its APIs on the same origin. No Access-Control-Allow-Origin
+// header is needed, avoiding the previous wildcard policy.
+const CORS = { "Content-Type": "application/json" };
 
 // Verifies the caller's Supabase access token and returns the user.
 async function verifyUser(authHeader) {

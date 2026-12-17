@@ -1,0 +1,20 @@
+# Copy to .dev.vars for local Wrangler use and replace the placeholders.
+SUPABASE_URL=https://your-project.supabase.co
+SUPABASE_ANON_KEY=your-public-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+OPENROUTER_API_KEY=
+GROQ_API_KEY=
+GOOGLE_CLIENT_ID=683309443003-kjejjg0k1hunj6cq75qek93hrh8fequl.apps.googleusercontent.com
+GOOGLE_CLIENT_SECRET=
+MS_CLIENT_ID=11f77f8c-df04-42ef-8557-3a67d8bb58a5
+MS_CLIENT_SECRET=
+MS_REDIRECT_URI=https://your-cloudflare-site.example/ms-callback.html
+GITHUB_CLIENT_ID=Ov23ctz1hWhp2uyEKZ6s
+GITHUB_CLIENT_SECRET=
+GITHUB_REDIRECT_URI=https://your-cloudflare-site.example/github-callback.html
+NOTION_CLIENT_ID=
+NOTION_CLIENT_SECRET=
+NOTION_REDIRECT_URI=https://your-cloudflare-site.example/notion-callback.html
+CANVA_CLIENT_ID=
+CANVA_CLIENT_SECRET=
+CANVA_REDIRECT_URI=https://your-cloudflare-site.example/canva-callback.html

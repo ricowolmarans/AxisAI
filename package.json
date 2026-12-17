@@ -1,16 +1,21 @@
 {
-  "name": "axis-ai-netlify",
+  "name": "axisai-dual-deploy",
   "version": "1.0.0",
   "private": true,
   "scripts": {
     "build": "node build-inject.js",
-    "dev": "netlify dev"
+    "dev": "npm run dev:netlify",
+    "dev:netlify": "netlify dev",
+    "dev:cloudflare": "npm run build && wrangler dev",
+    "deploy:netlify": "netlify deploy --build --prod",
+    "deploy:cloudflare": "npm run build && wrangler deploy"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
-    "adm-zip": "^0.5.10"
+    "adm-zip": "^0.6.1"
   },
   "devDependencies": {
-    "netlify-cli": "^17.0.0"
+    "netlify-cli": "^27.30.2",
+    "wrangler": "^4.0.0"
   }
 }
