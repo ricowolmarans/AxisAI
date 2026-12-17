@@ -32,7 +32,7 @@ exports.handler = async (event) => {
     let extractedSummary = null;
 
     // Only pull bytes back down for kinds that actually need a text/zip
-    // preview. Images are analyzed via vision in analyze-file.js; "other"
+    // preview. Images are sent to vision with the user's chat prompt; "other"
     // (pdf, docx, xlsx, binaries, etc.) gets a metadata-only summary below
     // instead of null — a null summary was silently getting the whole file
     // filtered out of the chat context on the frontend.
@@ -53,7 +53,7 @@ exports.handler = async (event) => {
     } else if (kind === "other") {
       extractedSummary = `File "${filename}" (${mimeType || "unknown type"}, ${size ? `${Math.round(size / 1024)}KB` : "unknown size"}) was uploaded but this file type isn't previewed — mention its name/type to the user if relevant, no content is available.`;
     }
-    // kind === "image": leave summary null, filled in by analyze-file.js.
+    // kind === "image": leave summary null; chat sends the image itself.
 
     const { data: row, error: dbError } = await supabaseAdmin
       .from("uploaded_files")

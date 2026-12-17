@@ -108,7 +108,7 @@ create policy "Users insert their own sync logs"
   with check (auth.uid() = user_id);
 
 -- ============================================================
--- CHATS / MESSAGES — unchanged from before
+-- CHATS / MESSAGES — image attachment references support visual follow-ups
 -- ============================================================
 create table if not exists public.chats (
   id uuid default gen_random_uuid() primary key,
@@ -131,6 +131,7 @@ create table if not exists public.messages (
   user_id uuid references auth.users(id) on delete cascade not null,
   role text not null check (role in ('user','assistant')),
   content text not null,
+  attachments jsonb not null default '[]'::jsonb, -- uploaded image IDs; signed URLs are never persisted
   created_at timestamptz default now()
 );
 

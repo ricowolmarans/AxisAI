@@ -42,7 +42,7 @@ const handlers = {
 // from this Worker environment before invoking a handler; this keeps the same
 // source code usable on Netlify and avoids per-request configuration leakage.
 const runtimeKeys = [
-  "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "OPENROUTER_API_KEY", "GROQ_API_KEY",
+  "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "GROQ_API_KEY",
   "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_REDIRECT_URI",
   "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_REDIRECT_URI",
   "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "NOTION_REDIRECT_URI",

@@ -90,9 +90,6 @@ try {
   .icon-btn{width:32px;height:32px;border:1px solid var(--line);border-radius:50%;display:flex;align-items:center;justify-content:center;cursor:pointer;color:var(--dim);font-size:14px;}
   .icon-btn:hover{border-color:var(--teal);color:var(--teal);}
   .model-config{display:flex;gap:6px;align-items:center;flex:1;min-width:0;}
-  .provider-toggle{display:flex;border:1px solid var(--line);flex-shrink:0;}
-  .provider-toggle button{background:transparent;border:none;color:var(--dim);font-family:'Share Tech Mono',monospace;font-size:11px;padding:6px 10px;cursor:pointer;}
-  .provider-toggle button.active{background:var(--teal-dim);color:var(--teal);}
   .model-input{background:var(--panel);border:1px solid var(--line);color:var(--text);font-family:'Share Tech Mono',monospace;font-size:12px;padding:6px 8px;flex:1;min-width:0;outline:none;}
   .model-input:focus{border-color:var(--teal);}
 
@@ -195,11 +192,7 @@ try {
     <div class="topbar">
       <div class="hamburger" id="hamburger">☰</div>
       <div class="model-config">
-        <div class="provider-toggle" id="providerToggle">
-          <button data-provider="openrouter" class="active">OpenRouter</button>
-          <button data-provider="groq">Groq</button>
-        </div>
-        <input type="text" class="model-input" id="modelInput" value="openrouter/free" placeholder="model id (check provider's model list)">
+        <input type="text" class="model-input" id="modelInput" value="openai/gpt-oss-120b" placeholder="Groq model ID" title="Text uses this Groq model. Image messages automatically use qwen/qwen3.8-27b.">
       </div>
       <div class="top-controls">
         <div class="icon-btn" id="themeToggle" title="Dark/Light">◐</div>
@@ -317,19 +310,7 @@ document.querySelectorAll('.sb-nav-item').forEach(el => {
   });
 });
 
-let selectedProvider = "openrouter";
-const GROQ_DEFAULT_MODEL = "openai/gpt-oss-120b";
-const OPENROUTER_DEFAULT_MODEL = "openrouter/free";
-document.querySelectorAll('#providerToggle button').forEach(btn => {
-  btn.addEventListener('click', () => {
-    selectedProvider = btn.dataset.provider;
-    document.querySelectorAll('#providerToggle button').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    // Switch the model box to each provider's default so users aren't left
-    // pointing an OpenRouter-style model id at Groq's endpoint (or vice versa).
-    document.getElementById('modelInput').value = selectedProvider === "groq" ? GROQ_DEFAULT_MODEL : OPENROUTER_DEFAULT_MODEL;
-  });
-});
+const GROQ_IMAGE_MODEL = "qwen/qwen3.8-27b";
 document.getElementById('themeToggle').addEventListener('click', () => document.body.classList.toggle('light'));
 
 // ==================== Integrations: status from connected_accounts (safe,
@@ -724,12 +705,32 @@ async function loadChatList(){
   });
 }
 
+function isMissingAttachmentsColumn(error){
+  const message = String(error?.message || '').toLowerCase();
+  return ['42703', 'PGRST204'].includes(error?.code) ||
+    (message.includes('attachments') && /(column|schema cache|does not exist|not found)/.test(message));
+}
+async function loadChatMessages(chatId){
+  let result = await sb.from('messages').select('role, content, attachments').eq('chat_id', chatId).order('created_at', { ascending: true });
+  if (result.error && isMissingAttachmentsColumn(result.error)) {
+    result = await sb.from('messages').select('role, content').eq('chat_id', chatId).order('created_at', { ascending: true });
+  }
+  return result;
+}
+async function saveChatMessages(userMessage, assistantMessage){
+  let result = await sb.from('messages').insert([userMessage, assistantMessage]);
+  if (result.error && isMissingAttachmentsColumn(result.error)) {
+    const stripAttachments = ({ attachments, ...message }) => message;
+    result = await sb.from('messages').insert([stripAttachments(userMessage), stripAttachments(assistantMessage)]);
+  }
+  if (result.error) throw new Error(result.error.message);
+}
 async function selectChat(chatId){
   currentChatId = chatId;
-  const { data, error } = await sb.from('messages').select('role, content').eq('chat_id', chatId).order('created_at', { ascending: true });
+  const { data, error } = await loadChatMessages(chatId);
   chatMessages.innerHTML = '';
   if (error) { renderMessage('ai', 'Error loading chat: ' + error.message); return; }
-  currentMessages = data.map(m => ({ role: m.role, content: m.content }));
+  currentMessages = data.map(m => ({ role: m.role, content: m.content, imageIds: Array.isArray(m.attachments) ? m.attachments : [] }));
   if (currentMessages.length === 0) { showGreeting(); }
   else {
     chatBody.style.display = 'none';
@@ -750,14 +751,14 @@ document.getElementById('newChatBtn').addEventListener('click', async () => {
 });
 
 let attachedFiles = []; // [{id, filename, kind, summary, status}]
-let pendingUploads = []; // promises for any uploads/analysis currently in flight
+let pendingUploads = []; // promises for uploads currently in flight
 function renderAttachPreview(){
   const wrap = document.getElementById('attachPreview');
   if (!attachedFiles.length) { wrap.style.display = 'none'; wrap.innerHTML = ''; return; }
   wrap.style.display = 'flex';
   wrap.innerHTML = attachedFiles.map((f, i) => `
     <div class="attach-chip ${f.status === 'error' ? 'err' : ''}" data-idx="${i}">
-      <span class="chip-name">${f.status === 'uploading' ? '⏳ ' : f.status === 'analyzing' ? '👁 ' : ''}${escapeHtml(f.filename)}</span>
+      <span class="chip-name">${f.status === 'uploading' ? '⏳ ' : ''}${escapeHtml(f.filename)}</span>
       <span class="chip-remove" data-remove="${i}">✕</span>
     </div>
   `).join('');
@@ -771,8 +772,17 @@ function escapeHtml(value){
   })[character]);
 }
 
+function getUploadMimeType(file){
+  const type = String(file.type || '').toLowerCase();
+  if (type.startsWith('image/')) return type;
+  const extension = String(file.name || '').toLowerCase().split('.').pop();
+  const imageTypes = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp', gif: 'image/gif' };
+  return imageTypes[extension] || file.type || 'application/octet-stream';
+}
+
 async function uploadOneFile(file){
-  const attachment = { filename: file.name, kind: null, summary: null, status: 'uploading' };
+  const mimeType = getUploadMimeType(file);
+  const attachment = { filename: file.name, mimeType, kind: null, summary: null, status: 'uploading' };
   attachedFiles.push(attachment);
   renderAttachPreview();
   try {
@@ -780,7 +790,7 @@ async function uploadOneFile(file){
     const initRes = await fetch('/api/upload-file-init', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
-      body: JSON.stringify({ filename: file.name, mimeType: file.type })
+      body: JSON.stringify({ filename: file.name, mimeType })
     });
     const initData = await initRes.json();
     if (!initRes.ok) throw new Error(initData.error || 'Could not prepare the upload');
@@ -790,34 +800,22 @@ async function uploadOneFile(file){
       initData.storagePath,
       initData.token,
       file,
-      { contentType: file.type || 'application/octet-stream', upsert: false }
+      { contentType: mimeType, upsert: false }
     );
     if (storageError) throw new Error(storageError.message || 'Storage upload failed');
 
     const finalizeRes = await fetch('/api/upload-file-finalize', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
-      body: JSON.stringify({ storagePath: initData.storagePath, filename: file.name, mimeType: file.type, size: file.size })
+      body: JSON.stringify({ storagePath: initData.storagePath, filename: file.name, mimeType, size: file.size })
     });
     const data = await finalizeRes.json();
     if (!finalizeRes.ok) throw new Error(data.error || 'Could not finish the upload');
 
     Object.assign(attachment, { id: data.id, storagePath: data.storagePath, kind: data.kind, summary: data.extractedSummary, status: 'ready' });
 
-    // Images have nothing useful yet — kick off vision analysis right away
-    // so the description is ready by the time the user hits send.
-    if (data.kind === 'image') {
-      attachment.status = 'analyzing';
-      renderAttachPreview();
-      const analyzeRes = await fetch('/api/analyze-file', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${session.access_token}` },
-        body: JSON.stringify({ id: data.id })
-      });
-      const analyzeData = await analyzeRes.json();
-      attachment.summary = analyzeRes.ok ? analyzeData.summary : `(analysis failed: ${analyzeData.error})`;
-      attachment.status = 'ready';
-    }
+    // Images are sent directly with the user's chat prompt to Groq vision.
+    // Avoid a separate caption request that would process each image twice.
   } catch (e) {
     attachment.status = 'error';
     attachment.summary = e.message;
@@ -840,7 +838,7 @@ document.getElementById('fileInput').addEventListener('change', (e) => {
 });
 
 function buildFileContext(){
-  const usable = attachedFiles.filter(f => f.status === 'ready' && f.summary);
+  const usable = attachedFiles.filter(f => f.status === 'ready' && f.summary && !f.summary.startsWith('(analysis failed:'));
   if (!usable.length) return null;
   return usable.map(f => `[${f.filename}, ${f.kind}]\n${f.summary}`).join('\n\n');
 }
@@ -848,11 +846,9 @@ function buildFileContext(){
 async function handleSend(){
   const text = chatInput.value.trim();
   if(!text && !attachedFiles.length) return;
-  const modelId = document.getElementById('modelInput').value.trim();
-  if(!modelId){ document.getElementById('modelInput').focus(); return; }
 
-  // Wait for any files still uploading/analyzing so their context actually
-  // makes it into this request — sending too early was silently dropping them.
+  // Wait for any files still uploading so their context makes it into this
+  // request — sending too early was silently dropping them.
   if (pendingUploads.length) {
     const sendBtn = document.getElementById('sendBtn');
     const original = sendBtn.textContent;
@@ -862,6 +858,22 @@ async function handleSend(){
     sendBtn.disabled = false; sendBtn.textContent = original;
   }
 
+  const imageIds = attachedFiles
+    .filter(file => file.status === 'ready' && file.kind === 'image' && file.id)
+    .map(file => file.id);
+  if (imageIds.length > 3) {
+    renderMessage('ai', 'Groq vision supports up to 3 images in one message. Remove extra images and try again.');
+    return;
+  }
+  const displayText = text || (imageIds.length
+    ? `(Please inspect ${imageIds.length} attached image${imageIds.length === 1 ? '' : 's'}.)`
+    : `(${attachedFiles.length} file${attachedFiles.length > 1 ? 's' : ''} attached)`);
+  const userMessage = { role: 'user', content: displayText, imageIds };
+  const requestMessages = [...currentMessages, userMessage].slice(-20);
+  const hasImages = requestMessages.some(message => message.role === 'user' && Array.isArray(message.imageIds) && message.imageIds.length > 0);
+  const modelInput = document.getElementById('modelInput');
+  const modelId = hasImages ? GROQ_IMAGE_MODEL : modelInput.value.trim();
+  if(!modelId){ modelInput.focus(); return; }
   const fileContext = buildFileContext();
 
   // Lazily create a chat if the user typed straight from the greeting screen
@@ -871,9 +883,8 @@ async function handleSend(){
     currentChatId = data.id;
   }
 
-  const displayText = text || `(${attachedFiles.length} file${attachedFiles.length > 1 ? 's' : ''} attached)`;
   renderMessage('user', displayText);
-  currentMessages.push({ role: 'user', content: displayText });
+  currentMessages.push(userMessage);
   chatInput.value = '';
   const sentAttachments = attachedFiles;
   attachedFiles = [];
@@ -887,7 +898,7 @@ async function handleSend(){
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${session.access_token}`
       },
-      body: JSON.stringify({ messages: currentMessages.slice(-20), provider: selectedProvider, model: modelId, fileContext })
+      body: JSON.stringify({ messages: currentMessages.slice(-20), model: modelId, fileContext })
     });
     const data = await res.json();
     if(!res.ok) throw new Error(data.error || 'Request failed');
@@ -895,10 +906,10 @@ async function handleSend(){
     thinkingMsg.textContent = replyText;
     currentMessages.push({ role: 'assistant', content: data.reply });
 
-    await sb.from('messages').insert([
-      { chat_id: currentChatId, user_id: session.user.id, role: 'user', content: displayText },
-      { chat_id: currentChatId, user_id: session.user.id, role: 'assistant', content: data.reply }
-    ]);
+    await saveChatMessages(
+      { chat_id: currentChatId, user_id: session.user.id, role: 'user', content: displayText, attachments: imageIds },
+      { chat_id: currentChatId, user_id: session.user.id, role: 'assistant', content: data.reply, attachments: [] }
+    );
     await sb.from('chats').update({ updated_at: new Date().toISOString() }).eq('id', currentChatId);
     loadChatList();
   } catch(err){

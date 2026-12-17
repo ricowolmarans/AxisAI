@@ -2,16 +2,11 @@
 // Header required: Authorization: Bearer <supabase access token>
 // Env var required: GROQ_API_KEY
 //
-// Only meaningful for images right now — zip/text files already got their
-// summary extracted synchronously in upload-file-finalize.js. Uses Groq's
-// current vision model. NOTE: meta-llama/llama-4-scout and llama-4-maverick
-// are both deprecated on Groq now (Feb/June 2026) — this was silently
-// throwing on every image until swapped to qwen/qwen3.6-27b, Groq's current
-// vision-capable model. It's listed as preview, not production — if Groq
-// deprecates/promotes something new, check https://console.groq.com/docs/vision
+// Only meaningful for images — zip/text files already got their summary
+// extracted synchronously in upload-file-finalize.js. Uses the same Groq
+// vision model as image-bearing chat requests.
 const { verifyUser, supabaseAdmin, CORS } = require("./lib/supabaseAdmin");
-
-const GROQ_VISION_MODEL = "qwen/qwen3.6-27b";
+const { GROQ_IMAGE_MODEL } = require("./lib/vision");
 
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") return { statusCode: 405, headers: CORS, body: JSON.stringify({ error: "Method not allowed" }) };
@@ -40,6 +35,8 @@ exports.handler = async (event) => {
       return { statusCode: 200, headers: CORS, body: JSON.stringify({ summary: file.extracted_summary || "Nothing to analyze for this file type." }) };
     }
 
+    if (!process.env.GROQ_API_KEY) throw new Error("GROQ_API_KEY must be configured for image analysis.");
+
     const { data: signedUrlData, error: signError } = await supabaseAdmin.storage
       .from("uploads")
       .createSignedUrl(file.storage_path, 300);
@@ -49,7 +46,7 @@ exports.handler = async (event) => {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: GROQ_VISION_MODEL,
+        model: GROQ_IMAGE_MODEL,
         messages: [{
           role: "user",
           content: [
@@ -57,7 +54,7 @@ exports.handler = async (event) => {
             { type: "image_url", image_url: { url: signedUrlData.signedUrl } }
           ]
         }],
-        max_tokens: 600
+        max_completion_tokens: 600
       })
     });
     const groqData = await groqRes.json();

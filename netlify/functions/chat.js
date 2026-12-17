@@ -1,6 +1,6 @@
-// POST /api/chat  { messages: [{role, content}, ...], provider: "openrouter"|"groq", model: "...", fileContext }
+// POST /api/chat  { messages: [{role, content, imageIds?}, ...], model, fileContext }
 // Header required: Authorization: Bearer <supabase access token>
-// Env vars required: OPENROUTER_API_KEY, GROQ_API_KEY
+// Env var required: GROQ_API_KEY
 //
 // Context is opt-in per message: a source only gets fetched if the latest
 // user message mentions a keyword for it (e.g. "canvas", "outlook"). This
@@ -10,6 +10,7 @@
 const { supabaseAdmin, verifyUser } = require("./lib/supabaseAdmin");
 const { getGoogleAccessToken } = require("./lib/google");
 const { getMicrosoftAccessToken } = require("./lib/microsoft");
+const { GROQ_IMAGE_MODEL } = require("./lib/vision");
 
 // Keyword -> source mapping. First match wins per source; add synonyms here
 // rather than in the fetch functions themselves.
@@ -162,15 +163,82 @@ async function getOutlookContext(tokens) {
   }
 }
 
+const MAX_IMAGES_PER_REQUEST = 3;
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
+const IMAGE_MIME_TYPES = new Set(["image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif"]);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+function parseMessageImageIds(messages) {
+  return messages.map((message) => {
+    if (message.role !== "user" || message.imageIds === undefined) return [];
+    if (!Array.isArray(message.imageIds)) throw new Error("Image references must be a list of uploaded file IDs.");
+    const ids = [...new Set(message.imageIds)];
+    if (ids.some((id) => typeof id !== "string" || !UUID_PATTERN.test(id))) {
+      throw new Error("An image reference is invalid. Please reattach the image.");
+    }
+    if (ids.length > MAX_IMAGES_PER_REQUEST) {
+      throw new Error(`Attach no more than ${MAX_IMAGES_PER_REQUEST} images to one message.`);
+    }
+    return ids;
+  });
+}
+
+function selectImageIdsForRequest(messages, idsByMessage) {
+  let lastUserIndex = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    if (messages[index].role === "user") { lastUserIndex = index; break; }
+  }
+  const selected = new Set(idsByMessage[lastUserIndex] || []);
+  for (let index = lastUserIndex - 1; index >= 0 && selected.size < MAX_IMAGES_PER_REQUEST; index -= 1) {
+    const ids = idsByMessage[index] || [];
+    for (let offset = ids.length - 1; offset >= 0 && selected.size < MAX_IMAGES_PER_REQUEST; offset -= 1) {
+      selected.add(ids[offset]);
+    }
+  }
+  return selected;
+}
+
+function contentWithImages(text, ids, signedUrls) {
+  if (!ids.length) return text;
+  const parts = [];
+  if (text) parts.push({ type: "text", text });
+  for (const id of ids) {
+    const url = signedUrls.get(id);
+    if (url) parts.push({ type: "image_url", image_url: { url } });
+  }
+  return parts.length ? parts : text;
+}
+
+function extractReplyText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content.map((part) => typeof part?.text === "string" ? part.text : "").filter(Boolean).join("\n");
+  }
+  return "";
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") return { statusCode: 405, body: "Method not allowed" };
 
   let body;
   try { body = JSON.parse(event.body); } catch { return { statusCode: 400, body: "Invalid JSON" }; }
-  const { messages, provider = "openrouter", model, fileContext } = body;
-  if (!Array.isArray(messages) || messages.length === 0 || !model) {
-    return { statusCode: 400, body: JSON.stringify({ error: "messages (array) and model are required." }) };
+  const { messages, model, fileContext } = body;
+  if (!Array.isArray(messages) || messages.length === 0 || messages.some((message) => !message || typeof message.role !== "string" || typeof message.content !== "string")) {
+    return { statusCode: 400, body: JSON.stringify({ error: "messages (array of role/content messages) are required." }) };
   }
+
+  let idsByMessage;
+  try {
+    idsByMessage = parseMessageImageIds(messages);
+  } catch (error) {
+    return { statusCode: 400, body: JSON.stringify({ error: error.message }) };
+  }
+  const selectedImageIds = selectImageIdsForRequest(messages, idsByMessage);
+  const hasImages = selectedImageIds.size > 0;
+  if (!hasImages && (typeof model !== "string" || !model.trim())) {
+    return { statusCode: 400, body: JSON.stringify({ error: "A Groq model ID is required for text-only messages." }) };
+  }
+  const modelId = hasImages ? GROQ_IMAGE_MODEL : model.trim();
 
   const requestedSources = detectRequestedSources(messages);
 
@@ -200,40 +268,92 @@ exports.handler = async (event) => {
     [...requestedSources].map(source => sourceFetchers[source]())
   )).filter(Boolean);
 
+  const signedUrls = new Map();
+  if (hasImages) {
+    const imageIds = [...selectedImageIds];
+    const { data: files, error: filesError } = await supabaseAdmin
+      .from("uploaded_files")
+      .select("id, user_id, storage_path, filename, mime_type, size_bytes, kind")
+      .in("id", imageIds)
+      .eq("user_id", user.id);
+    if (filesError) return { statusCode: 500, body: JSON.stringify({ error: "Could not load the attached images." }) };
+    const filesById = new Map((files || []).map((file) => [file.id, file]));
+    if (filesById.size !== imageIds.length) {
+      return { statusCode: 400, body: JSON.stringify({ error: "One or more attached images are unavailable. Please reattach them." }) };
+    }
+
+    let totalImageBytes = 0;
+    for (const id of imageIds) {
+      const file = filesById.get(id);
+      const mimeType = String(file.mime_type || "").toLowerCase();
+      const sizeBytes = Number(file.size_bytes || 0);
+      if (file.kind !== "image" || !IMAGE_MIME_TYPES.has(mimeType) || !file.storage_path.startsWith(`${user.id}/`)) {
+        return { statusCode: 400, body: JSON.stringify({ error: "An attachment is not a supported image. Use PNG, JPEG, WebP, or GIF." }) };
+      }
+      if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
+        return { statusCode: 400, body: JSON.stringify({ error: "Could not verify image size. Reattach the image and try again." }) };
+      }
+      totalImageBytes += sizeBytes;
+      if (totalImageBytes > MAX_IMAGE_BYTES) {
+        return { statusCode: 413, body: JSON.stringify({ error: "The combined image size must be 20 MB or smaller for Groq vision." }) };
+      }
+      const { data: signedData, error: signError } = await supabaseAdmin.storage
+        .from("uploads")
+        .createSignedUrl(file.storage_path, 300);
+      if (signError || !signedData?.signedUrl) {
+        return { statusCode: 500, body: JSON.stringify({ error: "Could not create a temporary link for an attached image." }) };
+      }
+      signedUrls.set(id, signedData.signedUrl);
+    }
+  }
+
   // fileContext is a plain string the frontend builds from any files
   // attached to this message (zip listings, text previews, image
   // descriptions) — kept separate from the integrations pieces above since
   // it's per-message rather than per-conversation.
-  if (fileContext) contextPieces.push(`Attached file(s):\n${fileContext}`);
+  if (typeof fileContext === "string" && fileContext.trim()) contextPieces.push(`Attached file(s):\n${fileContext}`);
 
   const contextBlock = contextPieces.length
     ? `Context from the user's connected sources (read-only — never suggest sending/replying anywhere):\n\n${contextPieces.join("\n\n")}`
     : "";
 
-  const outboundMessages = contextBlock
-    ? [{ role: "system", content: contextBlock }, ...messages]
-    : messages;
+  const userMessages = messages.map((message, index) => ({
+    role: message.role,
+    content: contentWithImages(
+      message.content,
+      (idsByMessage[index] || []).filter((id) => selectedImageIds.has(id)),
+      signedUrls
+    )
+  }));
+  const outboundMessages = contextBlock ? [{ role: "system", content: contextBlock }, ...userMessages] : userMessages;
 
-  const endpoint = provider === "groq"
-    ? "https://api.groq.com/openai/v1/chat/completions"
-    : "https://openrouter.ai/api/v1/chat/completions";
-  const key = provider === "groq" ? process.env.GROQ_API_KEY : process.env.OPENROUTER_API_KEY;
-  if (!key) return { statusCode: 500, body: JSON.stringify({ error: `Missing ${provider === "groq" ? "GROQ_API_KEY" : "OPENROUTER_API_KEY"} env var.` }) };
+  const endpoint = "https://api.groq.com/openai/v1/chat/completions";
+  const key = process.env.GROQ_API_KEY;
+  if (!key) return { statusCode: 500, body: JSON.stringify({ error: "Missing GROQ_API_KEY env var." }) };
 
   try {
     const res = await fetch(endpoint, {
       method: "POST",
       headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ model, messages: outboundMessages })
+      body: JSON.stringify({ model: modelId, messages: outboundMessages })
     });
-    const data = await res.json();
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const detail = data.error?.message || `Groq returned HTTP ${res.status}.`;
+      const imageError = hasImages && /image|vision|multimodal|content|modality/i.test(detail);
+      return {
+        statusCode: res.status,
+        body: JSON.stringify({ error: imageError ? `Groq could not process this image request with ${GROQ_IMAGE_MODEL}. ${detail}` : detail })
+      };
+    }
 
     return {
       statusCode: res.status,
       headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" },
       body: JSON.stringify({
-        reply: data.choices?.[0]?.message?.content || data.error?.message || "No content returned.",
-        usedContext: contextPieces.length > 0
+        reply: extractReplyText(data.choices?.[0]?.message?.content) || "No content returned.",
+        usedContext: contextPieces.length > 0,
+        model: modelId
       })
     };
   } catch (e) {

@@ -1,13 +1,13 @@
 # AxisAI — Netlify and Cloudflare deployment options
 
-AxisAI is a single-page AI workspace for chat, conversation history, file attachments, and connected services. This update keeps the existing dark/teal visual design and Supabase data model, repairs the attachment upload path, and adds a separate Cloudflare Workers deployment option alongside the existing Netlify setup.
+AxisAI is a single-page AI workspace for chat, conversation history, file attachments, and connected services. This update keeps the existing dark/teal visual design and Supabase setup, uses Groq for chat, and retains separate Cloudflare Workers and Netlify deployment options.
 
 Both hosts use the same Supabase project and the same API handler source. Deploying one does not deploy the other; each has its own configuration and environment variables.
 
 ## What is included
 
-- Sign-in, saved chats, AI chat through Groq or OpenRouter, and the existing integration cards for Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
-- Private file uploads directly to the Supabase `uploads` Storage bucket using a signed upload URL, followed by server-side metadata processing. Text and ZIP summaries and image analysis continue to feed chat context.
+- Sign-in, saved chats, Groq AI chat, and the existing integration cards for Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
+- Private file uploads directly to the Supabase `uploads` Storage bucket using a signed upload URL, followed by server-side metadata processing. Image-bearing messages go to Groq's vision model; text and ZIP summaries continue to feed chat context.
 - Netlify Functions using `netlify.toml` and `/api/*` redirects.
 - Cloudflare Workers with Static Assets using `wrangler.jsonc`; the Worker routes `/api/*` to the same handler modules while static files are served from `public/`.
 - A shared build step that injects public Supabase configuration and OAuth client IDs into the generated `public/index.html`. Service-role keys, provider secrets, and user integration tokens are not injected into the page.
@@ -15,7 +15,7 @@ Both hosts use the same Supabase project and the same API handler source. Deploy
 ## Supabase setup
 
 1. Create or select the Supabase project you want both deployments to use.
-2. Run `supabase/schema.sql` in the Supabase SQL editor. This creates the app tables and RLS policies, including `uploaded_files`.
+2. Run `supabase/schema.sql` in the Supabase SQL editor. This creates the app tables and RLS policies, including `uploaded_files` and message attachment metadata.
 3. Create a **private** Storage bucket named `uploads`. The upload endpoints depend on this bucket.
 4. Restrict the bucket to the caller's own folder. The intended object path is `<user_id>/<timestamp>-<filename>`. If equivalent policies are not already present, run:
 
@@ -30,6 +30,10 @@ Both hosts use the same Supabase project and the same API handler source. Deploy
 
 The uploaded-file flow is: `/api/upload-file-init` creates a short-lived signed URL, the browser sends the raw file bytes directly to Supabase Storage, and `/api/upload-file-finalize` classifies the file and saves its metadata. This avoids sending base64 file bodies through a serverless function.
 
+For an existing Supabase database, run `supabase/migrations/20261217_add_message_attachments.sql` once to enable image references in saved chat messages. The migration adds an additive JSONB field with an empty-array default; it does not replace or reset the existing Supabase project. The app still supports image viewing in the current turn if this migration has not been applied, but image references will not survive a page reload.
+
+Image messages are sent to Groq using the canonical API model ID `qwen/qwen3.8-27b` (the API identifier is lowercase). Groq's default text model remains editable in the model field; the backend automatically overrides it for any message history that contains an image. The server checks ownership of each uploaded file and creates a short-lived Supabase signed URL for the provider; signed URLs are never saved in chat history. Groq documents a maximum of three images and a 20 MB image-URL request limit. Provider/model usage follows the user's Groq API account.
+
 ## Environment variables
 
 The same names are used by both deployment options. Keep local `.env` and `.dev.vars` files out of version control; `.gitignore` already excludes them.
@@ -39,7 +43,6 @@ The same names are used by both deployment options. Keep local `.env` and `.dev.
 | `SUPABASE_URL` | Yes | Yes | Shared Supabase project URL |
 | `SUPABASE_ANON_KEY` | Yes | No | Public browser key |
 | `SUPABASE_SERVICE_ROLE_KEY` | No | Yes | Server-only Supabase access |
-| `OPENROUTER_API_KEY` | No | Yes | OpenRouter chat provider |
 | `GROQ_API_KEY` | No | Yes | Groq chat and image analysis |
 | `GOOGLE_CLIENT_ID` | Yes | Yes | Gmail OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | No | Yes | Gmail OAuth secret |
@@ -82,7 +85,7 @@ npm run dev:cloudflare
 
 For a production Cloudflare deployment:
 
-1. Add server runtime values in Cloudflare Worker **Settings → Variables and Secrets** (or with `npx wrangler secret put VARIABLE_NAME`). Include the Supabase service-role key, AI provider keys, OAuth client IDs/secrets, and each OAuth redirect URI. Keep secrets in Cloudflare, not in `wrangler.jsonc`.
+1. Add server runtime values in Cloudflare Worker **Settings → Variables and Secrets** (or with `npx wrangler secret put VARIABLE_NAME`). Include the Supabase service-role key, `GROQ_API_KEY`, OAuth client IDs/secrets, and each OAuth redirect URI. Keep secrets in Cloudflare, not in `wrangler.jsonc`.
 2. Supply `SUPABASE_URL` and `SUPABASE_ANON_KEY` to the build environment, along with any OAuth client IDs you want injected. A local `.env` file is supported for CLI builds; in CI, set them as build variables.
 3. Run `npm run deploy:cloudflare` from the project root. The script builds `public/index.html` and then invokes Wrangler.
 
