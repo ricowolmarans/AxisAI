@@ -114,9 +114,6 @@ try {
   .code-head{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding:5px 8px;color:var(--dim);font-size:10px;text-transform:uppercase;}
   .code-copy{background:transparent;border:1px solid var(--line);color:var(--teal);padding:3px 7px;font:inherit;cursor:pointer;text-transform:none;}
   .code-copy:hover{background:var(--teal-dim);}.code-wrap pre{margin:0;padding:10px;overflow-x:auto;white-space:pre;font:12px/1.5 'Share Tech Mono',monospace;}
-  .quick-actions{width:100%;max-width:640px;margin:0 auto 7px;padding:0 20px;display:flex;gap:6px;justify-content:flex-end;}
-  .quick-btn{background:transparent;border:1px solid var(--line);color:var(--dim);padding:5px 8px;font:10px 'Share Tech Mono',monospace;cursor:pointer;}
-  .quick-btn:hover{border-color:var(--teal);color:var(--teal);}
   .interactive-card{border:1px solid var(--teal);background:var(--bg);padding:12px;margin:4px 0 10px;}
   .interactive-card h3{margin-bottom:6px}.card-description{color:var(--dim);font-size:12px;margin-bottom:10px;}
   .quiz-question{margin:12px 0;padding-top:10px;border-top:1px solid var(--line);}.quiz-question:first-of-type{border-top:0;padding-top:0;}
@@ -226,10 +223,6 @@ try {
       </div>
       <div class="chat-messages" id="chatMessages" style="display:none;"></div>
       <div class="attach-preview" id="attachPreview" style="display:none;"></div>
-      <div class="quick-actions" aria-label="Prompt templates">
-        <button class="quick-btn" id="quizAction" type="button">Quiz</button>
-        <button class="quick-btn" id="questionnaireAction" type="button">Questionnaire</button>
-      </div>
       <div class="input-bar">
         <input type="file" id="fileInput" style="display:none;" multiple>
         <button class="attach-btn" id="attachBtn" title="Attach file">📎</button>
@@ -1074,7 +1067,9 @@ async function handleSend(){
     const data = await res.json();
     if(!res.ok) throw new Error(data.error || 'Request failed');
     const isInteractiveForm = /```axis-(?:quiz|questionnaire)\b/.test(data.reply);
-    const replyText = data.reply + (data.usedContext || isInteractiveForm ? '' : '\n\n(No connected sources yet — set them up in Integrations for grounded answers.)');
+    const lastUserMessage = String(currentMessages[currentMessages.length - 1]?.content || '');
+    const isQuestionFlowRequest = /\b(?:quiz(?: me)?|test me|questionnaire|survey|form|interview(?: me)?|ask me\s+(?:(?:some|a few|one|a couple of)\s+)?questions?)\b/i.test(lastUserMessage);
+    const replyText = data.reply + (data.usedContext || isInteractiveForm || isQuestionFlowRequest ? '' : '\n\n(No connected sources yet — set them up in Integrations for grounded answers.)');
     renderAssistantContent(thinkingMsg, replyText);
     currentMessages.push({ role: 'assistant', content: data.reply });
 
@@ -1093,9 +1088,6 @@ async function handleSend(){
 
 document.getElementById('sendBtn').addEventListener('click', handleSend);
 chatInput.addEventListener('keydown', e => { if(e.key === 'Enter') handleSend(); });
-function prefillPrompt(prompt){ chatInput.value = prompt; chatInput.focus(); chatInput.setSelectionRange(chatInput.value.length, chatInput.value.length); }
-document.getElementById('quizAction').addEventListener('click', () => prefillPrompt('Create a short interactive quiz about the conversation so far. Return it as a fenced axis-quiz JSON block with a title, instructions, questions, choices, answerIndex, and explanations.'));
-document.getElementById('questionnaireAction').addEventListener('click', () => prefillPrompt('Create a practical questionnaire that helps clarify my goal. Return it as a fenced axis-questionnaire JSON block with a title, description, and fields using supported types and options where needed.'));
 
 
 } // end CONFIG_ERROR guard
