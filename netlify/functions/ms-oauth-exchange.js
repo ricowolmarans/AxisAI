@@ -9,19 +9,30 @@
 // (your own deployed site + /ms-callback.html), nothing extra to host.
 const { verifyUser, saveServiceToken, upsertConnectedAccount, logSync, CORS } = require("./lib/supabaseAdmin");
 
+function response(statusCode, body) {
+  return { statusCode, headers: CORS, body: JSON.stringify(body) };
+}
+
+async function readJson(res) {
+  try { return await res.json(); } catch { return {}; }
+}
+
 exports.handler = async (event) => {
-  if (event.httpMethod !== "POST") return { statusCode: 405, headers: CORS, body: JSON.stringify({ error: "Method not allowed" }) };
+  if (event.httpMethod !== "POST") return response(405, { error: "Method not allowed" });
 
   let user;
   try {
     user = await verifyUser(event.headers.authorization);
   } catch (e) {
-    return { statusCode: 401, headers: CORS, body: JSON.stringify({ error: e.message }) };
+    return response(401, { error: e.message });
   }
 
   let body;
-  try { body = JSON.parse(event.body); } catch { return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: "Invalid JSON" }) }; }
-  if (!body.code) return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: "Missing code." }) };
+  try { body = JSON.parse(event.body || "{}"); } catch { return response(400, { error: "Invalid JSON" }); }
+  if (typeof body.code !== "string" || !body.code.trim()) return response(400, { error: "Missing code." });
+  if (!process.env.MS_CLIENT_ID || !process.env.MS_CLIENT_SECRET || !process.env.MS_REDIRECT_URI) {
+    return response(503, { error: "Microsoft OAuth is not configured on the server." });
+  }
 
   try {
     const tokenRes = await fetch("https://login.microsoftonline.com/common/oauth2/v2.0/token", {
@@ -36,23 +47,33 @@ exports.handler = async (event) => {
         scope: "offline_access Mail.Read User.Read Chat.Read Chat.ReadWrite ChannelMessage.Read.All ChannelMessage.Send Team.ReadBasic.All Channel.ReadBasic.All"
       })
     });
-    const tokenData = await tokenRes.json();
-    if (!tokenData.refresh_token) {
-      return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: tokenData.error_description || "Microsoft didn't return a refresh token." }) };
+    const tokenData = await readJson(tokenRes);
+    if (!tokenRes.ok || typeof tokenData.access_token !== "string" || !tokenData.access_token || typeof tokenData.refresh_token !== "string" || !tokenData.refresh_token) {
+      const invalidClient = tokenData.error === "invalid_client" || /aadsts7000222|client secret|secret.*expired/i.test(tokenData.error_description || "");
+      const invalidGrant = tokenData.error === "invalid_grant" || tokenRes.status === 401;
+      return response(invalidClient ? 503 : invalidGrant ? 401 : 400, {
+        error: invalidClient ? "Microsoft connection is unavailable because its client secret is expired or invalid. An administrator must renew MS_CLIENT_SECRET in the provider configuration." :
+          invalidGrant ? "Microsoft authorization was rejected or expired. Reconnect Microsoft in Integrations." :
+          "Microsoft could not complete authorization. Check the registered callback URL and try again."
+      });
     }
 
     const profileRes = await fetch("https://graph.microsoft.com/v1.0/me", {
       headers: { Authorization: `Bearer ${tokenData.access_token}` }
     });
-    const profile = await profileRes.json();
+    const profile = await readJson(profileRes);
     const email = profile.mail || profile.userPrincipalName;
+    if (!profileRes.ok || typeof email !== "string" || !email.includes("@")) {
+      return response(502, { error: "Microsoft account verification failed. Check the granted profile permissions and try again." });
+    }
 
     await saveServiceToken(user.id, "microsoft", { refresh_token: tokenData.refresh_token, extra: { email } });
     await upsertConnectedAccount(user.id, "microsoft", { status: "connected", account_label: email, connected_at: new Date().toISOString() });
     await logSync(user.id, "microsoft", "success", "Connected via OAuth");
 
-    return { statusCode: 200, headers: CORS, body: JSON.stringify({ email }) };
+    return response(200, { email });
   } catch (e) {
-    return { statusCode: 500, headers: CORS, body: JSON.stringify({ error: e.message }) };
+    if (user) await logSync(user.id, "microsoft", "error", "Microsoft OAuth exchange failed");
+    return response(502, { error: "Microsoft connection failed. Please try again." });
   }
 };

@@ -4,6 +4,7 @@
   "private": true,
   "scripts": {
     "build": "node build-inject.js",
+    "test": "node --test tests/*.test.js",
     "dev": "npm run dev:netlify",
     "dev:netlify": "netlify dev",
     "dev:cloudflare": "npm run build && wrangler dev",

@@ -43,7 +43,7 @@ const handlers = {
 // source code usable on Netlify and avoids per-request configuration leakage.
 const runtimeKeys = [
   "SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY", "GROQ_API_KEY",
-  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_REDIRECT_URI",
+  "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GOOGLE_ALLOWED_ORIGINS", "MS_CLIENT_ID", "MS_CLIENT_SECRET", "MS_REDIRECT_URI",
   "GITHUB_CLIENT_ID", "GITHUB_CLIENT_SECRET", "GITHUB_REDIRECT_URI",
   "NOTION_CLIENT_ID", "NOTION_CLIENT_SECRET", "NOTION_REDIRECT_URI",
   "CANVA_CLIENT_ID", "CANVA_CLIENT_SECRET", "CANVA_REDIRECT_URI"
@@ -78,6 +78,10 @@ function toResponse(result) {
 
 export default {
   async fetch(request, env) {
+    // Node's https.request options cannot atomically pin DNS while preserving
+    // hostname TLS verification in the Worker fetch-backed implementation.
+    // Canvas custom-domain requests therefore fail closed on this platform.
+    process.env.AXISAI_RUNTIME = "cloudflare";
     const url = new URL(request.url);
     if (!url.pathname.startsWith("/api/")) {
       return env.ASSETS.fetch(request);

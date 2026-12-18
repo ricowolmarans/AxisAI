@@ -46,6 +46,7 @@ The same names are used by both deployment options. Keep local `.env` and `.dev.
 | `GROQ_API_KEY` | No | Yes | Groq chat and image analysis |
 | `GOOGLE_CLIENT_ID` | Yes | Yes | Gmail OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | No | Yes | Gmail OAuth secret |
+| `GOOGLE_ALLOWED_ORIGINS` | No | Optional | Comma-separated exact origins for additional Gmail popup deployments; `https://axisai-rico.netlify.app` and local development origins are built in |
 | `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_REDIRECT_URI` | ID | Yes | Microsoft OAuth settings |
 | `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`, `GITHUB_REDIRECT_URI` | ID | Yes | GitHub OAuth settings |
 | `NOTION_CLIENT_ID`, `NOTION_CLIENT_SECRET`, `NOTION_REDIRECT_URI` | ID | Yes | Notion OAuth settings |
@@ -100,9 +101,9 @@ Each deployment has its own public origin. Set each runtime `*_REDIRECT_URI` to 
 - Notion: `https://<site-host>/notion-callback.html`
 - Canva: `https://<site-host>/canva-callback.html`
 
-Register the corresponding origins and callback URLs with each provider. Google uses a popup flow, so its OAuth client needs the origin for each host (and `http://localhost:8888` for Netlify local development). If a provider's OAuth client permits only one callback URL, use separate provider clients for the Netlify and Cloudflare sites, and set each site's matching IDs, secrets, and redirect URI.
+Register the corresponding origins and callback URLs with each provider. Google uses a popup flow, so its OAuth client needs the origin for each host. The current production Netlify origin (`https://axisai-rico.netlify.app`) and local development origins are accepted by the server; add any other deployment origin to `GOOGLE_ALLOWED_ORIGINS` as an exact comma-separated origin, without a path or trailing slash. The Cloudflare Worker adapter passes this setting through from Worker variables. If a provider's OAuth client permits only one callback URL, use separate provider clients for the Netlify and Cloudflare sites, and set each site's matching IDs, secrets, and redirect URI.
 
-Canvas and Slack credentials remain per-user and are saved from the Integrations screen. They are not app-wide deployment variables.
+Canvas and Slack credentials remain per-user and are saved from the Integrations screen. They are not app-wide deployment variables. Canvas custom-domain requests use DNS pinning with TLS hostname verification in Netlify Functions; on Cloudflare Workers they fail closed because the Worker HTTPS client cannot pin DNS while preserving hostname verification. To use custom Canvas domains on Cloudflare, configure a secure egress proxy that provides pinned outbound TLS requests.
 
 ## Build and verification commands
 
@@ -115,4 +116,6 @@ The build writes `public/index.html`; it is generated and ignored by Git. For Ne
 
 ## Existing app scope
 
-The existing tables for `ai_memory` and `documents` remain in the schema, but the source README identified their UI/workflows as unfinished. Periodic background sync is also not implemented; the integrations are queried on demand. This update preserves those current boundaries rather than adding new product features.
+The assistant only fetches a source when the latest user message explicitly names it; generic email/inbox requests check Gmail and Outlook. Reads are bounded: Gmail and Outlook provide up to three recent inbox excerpts, Slack provides up to five messages in each of at most three DM conversations, Notion provides short excerpts from up to three recently edited pages, Canva provides design metadata only, and Teams provides recent chat metadata. GitHub context is unread notifications; Canvas context is to-do items. Chat uses these sources read-only and does not run background syncs; the separate existing Teams API also supports sending messages with the relevant granted permissions. Mention a source in chat to request its connected data; failures and disconnected accounts are surfaced rather than described as successful reads.
+
+The Microsoft app client secret must be current in each deployment's provider configuration. If it expires, an administrator must replace `MS_CLIENT_SECRET` and users must reconnect Microsoft. The existing tables for `ai_memory` and `documents` remain in the schema, but their UI/workflows are unfinished. Periodic background sync is also not implemented.

@@ -2,42 +2,44 @@
 // Header required: Authorization: Bearer <supabase access token>
 // Handles refreshing the access token if it's expired — Canva tokens only
 // last ~4 hours, unlike GitHub/Notion's non-expiring ones.
-const { getServiceToken, saveServiceToken, logSync, CORS } = require("./lib/supabaseAdmin");
-const { refreshCanvaToken } = require("./lib/canva");
+const { getServiceToken, logSync, CORS } = require("./lib/supabaseAdmin");
+const { getCanvaAccessToken } = require("./lib/canva");
+
+const CANVA_PROFILE_URL = "https://api.canva.com/rest/v1/users/me/profile";
+
+function providerError(data, fallback) {
+  if (data && typeof data === "object") return data.message || data.error_description || data.error || data.code || fallback;
+  return fallback;
+}
+
+async function readJson(response) {
+  return response.json().catch(() => ({}));
+}
 
 exports.handler = async (event) => {
   let user;
   try {
     const result = await getServiceToken(event.headers.authorization, "canva");
     user = result.user;
-    let token = result.token;
+    const accessToken = await getCanvaAccessToken(user.id, result.token);
 
-    if (!token.access_token) {
-      return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: "Canva isn't connected yet — hit Connect in Integrations." }) };
-    }
-
-    let accessToken = token.access_token;
-    const expiresAt = token.extra?.expires_at || 0;
-    if (Date.now() > expiresAt - 60000 && token.refresh_token) {
-      const refreshed = await refreshCanvaToken(token.refresh_token);
-      accessToken = refreshed.access_token;
-      await saveServiceToken(user.id, "canva", {
-        access_token: refreshed.access_token,
-        refresh_token: refreshed.refresh_token, // rotated — must overwrite
-        extra: { expires_at: Date.now() + (refreshed.expires_in || 14400) * 1000 }
-      });
-    }
-
-    const res = await fetch("https://api.canva.com/rest/v1/users/me/profile", {
+    const res = await fetch(CANVA_PROFILE_URL, {
       headers: { Authorization: `Bearer ${accessToken}` }
     });
-    const data = await res.json();
+    const data = await readJson(res);
+    const label = data.profile?.display_name;
+    const validProfile = typeof label === "string" && label.trim().length > 0;
 
-    await logSync(user.id, "canva", res.ok ? "success" : "error", res.ok ? null : (data.error || "error"));
-    if (!res.ok) return { statusCode: res.status, headers: CORS, body: JSON.stringify({ error: data.error || "Canva API error" }) };
+    if (!res.ok || !validProfile) {
+      const message = providerError(data, "Canva profile validation failed");
+      await logSync(user.id, "canva", "error", message).catch(() => {});
+      return { statusCode: res.ok ? 502 : res.status, headers: CORS, body: JSON.stringify({ error: message }) };
+    }
+
+    await logSync(user.id, "canva", "success", null);
     return { statusCode: 200, headers: CORS, body: JSON.stringify(data) };
   } catch (e) {
-    if (user) await logSync(user.id, "canva", "error", e.message);
-    return { statusCode: 401, headers: CORS, body: JSON.stringify({ error: e.message }) };
+    if (user) await logSync(user.id, "canva", "error", e.publicMessage || "Canva connection check failed").catch(() => {});
+    return { statusCode: e.statusCode || 401, headers: CORS, body: JSON.stringify({ error: e.publicMessage || "Canva connection check failed" }) };
   }
 };

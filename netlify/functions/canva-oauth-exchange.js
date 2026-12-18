@@ -9,6 +9,19 @@
 // get stored so lib/canva.js can refresh on demand.
 const { verifyUser, saveServiceToken, upsertConnectedAccount, logSync, CORS } = require("./lib/supabaseAdmin");
 
+const CANVA_PROFILE_URL = "https://api.canva.com/rest/v1/users/me/profile";
+
+function providerError(data, fallback) {
+  if (data && typeof data === "object") {
+    return data.message || data.error_description || data.error || data.code || fallback;
+  }
+  return fallback;
+}
+
+async function readJson(response) {
+  return response.json().catch(() => ({}));
+}
+
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") return { statusCode: 405, headers: CORS, body: JSON.stringify({ error: "Method not allowed" }) };
 
@@ -35,27 +48,31 @@ exports.handler = async (event) => {
         redirect_uri: process.env.CANVA_REDIRECT_URI
       })
     });
-    const tokenData = await tokenRes.json();
-    if (!tokenData.access_token) {
-      return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: tokenData.error_description || tokenData.error || "Canva didn't return an access token." }) };
+    const tokenData = await readJson(tokenRes);
+    if (!tokenRes.ok || !tokenData.access_token) {
+      return { statusCode: tokenRes.ok ? 502 : tokenRes.status, headers: CORS, body: JSON.stringify({ error: providerError(tokenData, "Canva token exchange failed") }) };
     }
 
-    const profileRes = await fetch("https://api.canva.com/rest/v1/users/me/profile", {
+    const profileRes = await fetch(CANVA_PROFILE_URL, {
       headers: { Authorization: `Bearer ${tokenData.access_token}` }
     });
-    const profile = await profileRes.json().catch(() => ({}));
-    const label = profile.display_name || "Canva account";
+    const profileData = await readJson(profileRes);
+    const label = profileData.profile?.display_name;
+    if (!profileRes.ok || typeof label !== "string" || !label.trim()) {
+      return { statusCode: profileRes.ok ? 502 : profileRes.status, headers: CORS, body: JSON.stringify({ error: providerError(profileData, "Canva profile validation failed") }) };
+    }
 
     await saveServiceToken(user.id, "canva", {
       access_token: tokenData.access_token,
       refresh_token: tokenData.refresh_token,
       extra: { expires_at: Date.now() + (tokenData.expires_in || 14400) * 1000 }
     });
-    await upsertConnectedAccount(user.id, "canva", { status: "connected", account_label: label, connected_at: new Date().toISOString() });
+    await upsertConnectedAccount(user.id, "canva", { status: "connected", account_label: label.trim(), connected_at: new Date().toISOString() });
     await logSync(user.id, "canva", "success", "Connected via OAuth");
 
-    return { statusCode: 200, headers: CORS, body: JSON.stringify({ email: label }) };
+    return { statusCode: 200, headers: CORS, body: JSON.stringify({ email: label.trim() }) };
   } catch (e) {
-    return { statusCode: 500, headers: CORS, body: JSON.stringify({ error: e.message }) };
+    await logSync(user.id, "canva", "error", "Canva connection failed").catch(() => {});
+    return { statusCode: 502, headers: CORS, body: JSON.stringify({ error: "Canva connection failed" }) };
   }
 };
