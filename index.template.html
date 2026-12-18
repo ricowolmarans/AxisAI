@@ -473,7 +473,7 @@ function popupOAuth({ url, name, source, exchange, popupHandle }){
       try { if (popup.closed && !callbackReceived) finish({ error: 'The OAuth popup was closed before authorization completed.' }); }
       catch (_) { /* popup may be cross-origin; continue polling */ }
     }, 500);
-    timeout = setTimeout(() => finish({ error: 'OAuth authorization timed out. Please try again.' }), 120000);
+    timeout = setTimeout(() => finish({ error: 'OAuth authorization timed out. Please try again.' }), 600000);
   });
 }
 
@@ -504,7 +504,7 @@ function connectGmail(){
         },
         error_callback: err => finish({ error: err?.message || err?.type || 'Google OAuth popup failed.' })
       });
-      timeout = setTimeout(() => finish({ error: 'Google OAuth timed out. Please try again.' }), 120000);
+      timeout = setTimeout(() => finish({ error: 'Google OAuth timed out. Please try again.' }), 600000);
       client.requestCode();
     } catch (e) { finish({ error: e.message || 'Google OAuth popup failed.' }); }
   });
