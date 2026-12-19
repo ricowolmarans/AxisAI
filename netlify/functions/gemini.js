@@ -1,6 +1,6 @@
-// GET /api/gemini?model=<Gemini model ID> — verify the current user's Gemini key.
-// The API key is read only through the server-side token store and never returned.
-const { getServiceToken, CORS } = require("./lib/supabaseAdmin");
+// GET /api/gemini?model=<Gemini model ID> — test the deployment's Gemini key.
+// The server-side GEMINI_API_KEY is never returned to the browser.
+const { verifyUser, CORS } = require("./lib/supabaseAdmin");
 
 const DEFAULT_MODEL = "gemini-4-neon";
 const MODEL_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/;
@@ -13,15 +13,16 @@ exports.handler = async (event) => {
   if (event.httpMethod !== "GET") return json(405, { error: "Method not allowed" });
 
   try {
-    const { token } = await getServiceToken(event.headers?.authorization, "gemini");
-    if (!token?.access_token) return json(400, { error: "Add your Gemini API key in Integrations first." });
+    await verifyUser(event.headers?.authorization);
+    const apiKey = String(process.env.GEMINI_API_KEY || "").trim();
+    if (!apiKey) return json(503, { error: "GEMINI_API_KEY is not configured for this deployment." });
 
     const model = event.queryStringParameters?.model || DEFAULT_MODEL;
     if (typeof model !== "string" || !MODEL_ID.test(model)) return json(400, { error: "Invalid Gemini model ID." });
 
     const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", "x-goog-api-key": token.access_token },
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text: "Reply with OK." }] }],
         generationConfig: { maxOutputTokens: 4 }

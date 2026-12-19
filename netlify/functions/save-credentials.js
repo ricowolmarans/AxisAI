@@ -10,7 +10,6 @@ const { normalizeCanvasDomain } = require("./canvas");
 const SCHEMAS = {
   canvas: { access_token: "canvas_token", label: (b) => b.canvas_domain },
   slack:  { access_token: "slack_user_token", label: () => "Slack workspace" },
-  gemini: { access_token: "gemini_api_key", label: () => "Google Gemini" },
   tavily: { access_token: "tavily_api_key", label: () => "Tavily Search" }
 };
 
@@ -38,6 +37,7 @@ exports.handler = async (event) => {
   if (!body || typeof body !== "object" || Array.isArray(body)) return json(400, { error: "Invalid JSON" });
 
   const { service } = body;
+  if (service === "gemini") return json(400, { error: "Gemini uses the deployment-level GEMINI_API_KEY environment variable, not per-account credentials." });
   const schema = SCHEMAS[service];
   if (!schema) return json(400, { error: "Unknown service." });
 

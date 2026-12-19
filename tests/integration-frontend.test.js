@@ -305,3 +305,9 @@ test("provider and default model are separate saved account preferences, and mod
   assert.equal(harness.elements.get("defaultModelSelect").value, "openai/gpt-oss-20b", "switching provider restores that provider's saved model");
   assert.equal(harness.elements.get("modelInput").value, "openai/gpt-oss-20b", "the Home model field seeds a new chat from the selected provider default");
 });
+
+test("Gemini integration UI uses the deployment environment key instead of a per-account API-key field", () => {
+  assert.doesNotMatch(TEMPLATE, /gemini_api_key/);
+  assert.match(TEMPLATE, /GEMINI_API_KEY/);
+  assert.match(TEMPLATE, /data-test="gemini"/);
+});

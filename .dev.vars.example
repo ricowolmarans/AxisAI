@@ -3,6 +3,7 @@ SUPABASE_URL=https://your-project.supabase.co
 SUPABASE_ANON_KEY=your-public-anon-key
 SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
 GROQ_API_KEY=
+GEMINI_API_KEY=
 GOOGLE_CLIENT_ID=683309443003-kjejjg0k1hunj6cq75qek93hrh8fequl.apps.googleusercontent.com
 GOOGLE_CLIENT_SECRET=
 GOOGLE_ALLOWED_ORIGINS=https://your-cloudflare-site.example

@@ -29,7 +29,7 @@ function event(method, body = {}, queryStringParameters = {}) {
   };
 }
 
-test("Gemini and Tavily credentials are saved under the authenticated owner and never echoed", async () => {
+test("Tavily credentials are saved under the authenticated owner and Gemini account-key submissions are rejected", async () => {
   const saved = [];
   const connected = [];
   const supabaseMock = {
@@ -43,7 +43,6 @@ test("Gemini and Tavily credentials are saved under the authenticated owner and 
   };
   const handler = loadHandler(SAVE_PATH, supabaseMock);
   for (const [service, field, pastedKey, expectedKey, label] of [
-    ["gemini", "gemini_api_key", "  gemini-test-key \n", "gemini-test-key", "Google Gemini"],
     ["tavily", "tavily_api_key", "\ttavily-test-key  ", "tavily-test-key", "Tavily Search"]
   ]) {
     const result = await handler(event("POST", { service, [field]: pastedKey }));
@@ -54,20 +53,26 @@ test("Gemini and Tavily credentials are saved under the authenticated owner and 
     assert.equal(connected.at(-1).service, service);
     assert.equal(connected.at(-1).account.account_label, label);
   }
+  const rejected = await handler(event("POST", { service: "gemini", gemini_api_key: "ignored-account-key" }));
+  assert.equal(rejected.statusCode, 400);
+  assert.match(JSON.parse(rejected.body).error, /GEMINI_API_KEY.*not per-account credentials/);
+  assert.equal(saved.length, 1);
+  assert.equal(connected.length, 1);
 });
 
-test("Gemini connection test uses the saved key in a header and returns only test status", async () => {
+test("Gemini connection test uses GEMINI_API_KEY from the deployment environment and returns only test status", async () => {
   const requests = [];
   const supabaseMock = {
     CORS: {},
-    getServiceToken: async (authorization, service) => {
+    verifyUser: async authorization => {
       assert.equal(authorization, "Bearer session-token");
-      assert.equal(service, "gemini");
-      return { token: { access_token: "gemini-test-key" } };
+      return USER;
     }
   };
   const handler = loadHandler(GEMINI_PATH, supabaseMock);
   const originalFetch = global.fetch;
+  const originalKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = "gemini-test-key";
   global.fetch = async (url, options) => {
     requests.push({ url, options });
     return { ok: true, status: 200, async json() { return { candidates: [{ content: { parts: [{ text: "OK" }] } }] }; } };
@@ -79,7 +84,31 @@ test("Gemini connection test uses the saved key in a header and returns only tes
     assert.match(requests[0].url, /models\/gemini-4-neon:generateContent$/);
     assert.equal(requests[0].options.headers["x-goog-api-key"], "gemini-test-key");
     assert.equal(result.body.includes("gemini-test-key"), false);
-  } finally { global.fetch = originalFetch; }
+  } finally {
+    global.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalKey;
+  }
+});
+
+test("Gemini connection test reports missing deployment configuration without making a provider request", async () => {
+  const supabaseMock = { CORS: {}, verifyUser: async () => USER };
+  const handler = loadHandler(GEMINI_PATH, supabaseMock);
+  const originalFetch = global.fetch;
+  const originalKey = process.env.GEMINI_API_KEY;
+  let requestCount = 0;
+  delete process.env.GEMINI_API_KEY;
+  global.fetch = async () => { requestCount += 1; throw new Error("must not call Gemini"); };
+  try {
+    const result = await handler(event("GET"));
+    assert.equal(result.statusCode, 503);
+    assert.match(JSON.parse(result.body).error, /GEMINI_API_KEY/);
+    assert.equal(requestCount, 0);
+  } finally {
+    global.fetch = originalFetch;
+    if (originalKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalKey;
+  }
 });
 
 test("Tavily connection test makes one bounded basic search with the saved bearer key", async () => {

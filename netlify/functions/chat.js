@@ -1,6 +1,6 @@
 // POST /api/chat  { messages: [{role, content, imageIds?}, ...], model, fileContext }
 // Header required: Authorization: Bearer <supabase access token>
-// Env var required: GROQ_API_KEY
+// Server runtime env vars: GROQ_API_KEY and GEMINI_API_KEY
 //
 // Context is opt-in per message: a source only gets fetched if the latest
 // user message mentions a keyword for it (e.g. "canvas", "outlook"). This
@@ -363,15 +363,18 @@ exports.handler = async (event) => {
   if (modelProvider === "gemini" && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(modelId)) {
     return { statusCode: 400, body: JSON.stringify({ error: "Invalid Gemini model ID." }) };
   }
+  const geminiApiKey = modelProvider === "gemini" ? String(process.env.GEMINI_API_KEY || "").trim() : "";
 
   const requestedSources = detectRequestedSources(messages);
 
   let user, tokens = {};
   try {
     user = await verifyUser(event.headers.authorization);
-    if (requestedSources.size > 0 || modelProvider === "gemini") {
+    if (modelProvider === "gemini" && !geminiApiKey) {
+      return { statusCode: 503, body: JSON.stringify({ error: "GEMINI_API_KEY is not configured for this deployment." }) };
+    }
+    if (requestedSources.size > 0) {
       const tokenServices = [...new Set([...requestedSources].map(source => ["outlook", "teams"].includes(source) ? "microsoft" : source))];
-      if (modelProvider === "gemini") tokenServices.push("gemini");
       const { data, error } = await supabaseAdmin.from("integration_tokens").select("*").eq("user_id", user.id).in("service", tokenServices);
       if (error) throw new Error(error.message);
       (data || []).forEach(row => { tokens[row.service] = row; });
@@ -379,10 +382,6 @@ exports.handler = async (event) => {
   } catch (e) {
     return { statusCode: 401, body: JSON.stringify({ error: e.message }) };
   }
-  if (modelProvider === "gemini" && !tokens.gemini?.access_token) {
-    return { statusCode: 400, body: JSON.stringify({ error: "Gemini is selected, but no Gemini API key is connected. Add your key in Integrations first." }) };
-  }
-
   const sourceFetchers = {
     canvas: () => getCanvasContext(tokens),
     slack: () => getSlackContext(tokens),
@@ -490,7 +489,7 @@ exports.handler = async (event) => {
       }));
       res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`, {
         method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": tokens.gemini.access_token },
+        headers: { "Content-Type": "application/json", "x-goog-api-key": geminiApiKey },
         body: JSON.stringify({ systemInstruction: { parts: [{ text: RESPONSE_FORMAT_GUIDANCE }] }, contents })
       });
       data = await res.json().catch(() => ({}));

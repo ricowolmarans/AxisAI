@@ -6,7 +6,7 @@ Both hosts use the same Supabase project and the same API handler source. Deploy
 
 ## What is included
 
-- Sign-in, saved chats, Groq/Gemini AI chat, and integration cards for Gemini and Tavily alongside Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
+- Sign-in, saved chats, Groq/Gemini AI chat, a deployment-key status/test card for Gemini, and a per-user Tavily integration alongside Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
 - Private file uploads directly to the Supabase `uploads` Storage bucket using a signed upload URL, followed by server-side metadata processing. Image-bearing messages can use Gemini vision or Groq's vision model; text and ZIP summaries continue to feed chat context.
 - Separate account-level default-provider and default-model controls in Settings. A default model is remembered for each provider; new chats start with the selected provider's model. The Home model ID field remains editable for the current chat.
 - Search-oriented requests use Tavily for a bounded set of web results; the assistant is instructed to cite the returned source URLs.
@@ -32,11 +32,11 @@ Both hosts use the same Supabase project and the same API handler source. Deploy
 
 The uploaded-file flow is: `/api/upload-file-init` creates a short-lived signed URL, the browser sends the raw file bytes directly to Supabase Storage, and `/api/upload-file-finalize` classifies the file and saves its metadata. This avoids sending base64 file bodies through a serverless function.
 
-For an existing Supabase database, apply the additive migrations in `supabase/migrations/`: `20261217_add_message_attachments.sql` enables saved image references; `20261219_add_gemini_tavily_services.sql` extends the supported integration services; and `20261219_add_account_ai_defaults.sql` adds the separate provider and per-provider model preferences. These migrations preserve existing tables and data.
+For an existing Supabase database, apply the additive migrations in `supabase/migrations/`: `20261217_add_message_attachments.sql` enables saved image references; `20261219_add_gemini_tavily_services.sql` historically extended the service allowlists; and `20261219_add_account_ai_defaults.sql` adds the separate provider and per-provider model preferences. Gemini keys from the earlier per-user design are no longer read or accepted; chat uses `GEMINI_API_KEY` from the deployment environment. Tavily remains per-user. These migrations preserve existing tables and data.
 
-The Home model ID field can be edited for the current chat. Settings separately remember the account's default provider and a default model for Groq and for Gemini; starting a new chat loads the selected provider's saved model. Groq image-bearing conversations use the canonical vision model ID `qwen/qwen3.8-27b`; Gemini can receive supported images inline. The server verifies ownership of each uploaded file and creates a short-lived Supabase signed URL; signed URLs are never saved in chat history. Groq image requests are limited to three images and 20 MB combined; Gemini requests are limited to three images and 12 MB combined. Groq chat uses the deployment's server-side `GROQ_API_KEY`, while a user's Gemini key is saved through the Integrations screen and remains server-side.
+The Home model ID field can be edited for the current chat. Settings separately remember the account's default provider and a default model for Groq and for Gemini; starting a new chat loads the selected provider's saved model. Groq image-bearing conversations use the canonical vision model ID `qwen/qwen3.8-27b`; Gemini can receive supported images inline. The server verifies ownership of each uploaded file and creates a short-lived Supabase signed URL; signed URLs are never saved in chat history. Groq image requests are limited to three images and 20 MB combined; Gemini requests are limited to three images and 12 MB combined. Groq and Gemini use deployment-side server environment variables (`GROQ_API_KEY` and `GEMINI_API_KEY`); Gemini keys are not stored per account.
 
-Gemini is called through its `generateContent` API. Tavily is called only for explicit search/research/web-oriented prompts (or when the user names Tavily), using basic search depth and at most five bounded excerpts. Add each user's Gemini and Tavily API key under **Integrations**; each card has a live test. The chat uses Gemini only when that provider is selected in Settings.
+Gemini is called through its `generateContent` API. Set `GEMINI_API_KEY` in the deployment's server environment; for Netlify, add it under the site's environment variables and redeploy. The Integrations screen can test the deployment key but never accepts or stores a per-user Gemini key. Tavily is called only for explicit search/research/web-oriented prompts (or when the user names Tavily), using basic search depth and at most five bounded excerpts. Each user's Tavily API key remains in **Integrations** and can be live-tested. The chat uses Gemini only when that provider is selected in Settings.
 
 ## Environment variables
 
@@ -48,7 +48,7 @@ The same names are used by both deployment options. Keep local `.env` and `.dev.
 | `SUPABASE_ANON_KEY` | Yes | No | Public browser key |
 | `SUPABASE_SERVICE_ROLE_KEY` | No | Yes | Server-only Supabase access |
 | `GROQ_API_KEY` | No | Yes | Groq chat and image analysis |
-| Gemini API key | No | No | Entered per user in Integrations; stored server-side in Supabase `integration_tokens` |
+| `GEMINI_API_KEY` | No | Yes | Shared deployment-side Gemini chat, vision, and connection test |
 | Tavily API key | No | No | Entered per user in Integrations; stored server-side in Supabase `integration_tokens` |
 | `GOOGLE_CLIENT_ID` | Yes | Yes | Gmail OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | No | Yes | Gmail OAuth secret |
@@ -64,7 +64,7 @@ The front end reads the Supabase URL and anon key at build time. `build-inject.j
 
 ## Netlify option
 
-Netlify continues to use `netlify.toml`, `netlify/functions/`, and the existing `/api/*` redirect. Set the variables above in the Netlify site's environment settings; `SUPABASE_URL` and `SUPABASE_ANON_KEY` are required for a configured build.
+Netlify continues to use `netlify.toml`, `netlify/functions/`, and the existing `/api/*` redirect. Set `GEMINI_API_KEY` and other server-only variables in the Netlify site's environment settings, not in source files or `netlify.toml`. After adding or changing a variable, redeploy the site for Functions to use it. `SUPABASE_URL` and `SUPABASE_ANON_KEY` are required for a configured build.
 
 For local development:
 
@@ -92,7 +92,7 @@ npm run dev:cloudflare
 
 For a production Cloudflare deployment:
 
-1. Add server runtime values in Cloudflare Worker **Settings → Variables and Secrets** (or with `npx wrangler secret put VARIABLE_NAME`). Include the Supabase service-role key, `GROQ_API_KEY`, OAuth client IDs/secrets, and each OAuth redirect URI. Keep secrets in Cloudflare, not in `wrangler.jsonc`.
+1. Add server runtime values in Cloudflare Worker **Settings → Variables and Secrets** (or with `npx wrangler secret put VARIABLE_NAME`). Include the Supabase service-role key, `GROQ_API_KEY`, `GEMINI_API_KEY`, OAuth client IDs/secrets, and each OAuth redirect URI. Keep secrets in Cloudflare, not in `wrangler.jsonc`.
 2. Supply `SUPABASE_URL` and `SUPABASE_ANON_KEY` to the build environment, along with any OAuth client IDs you want injected. A local `.env` file is supported for CLI builds; in CI, set them as build variables.
 3. Run `npm run deploy:cloudflare` from the project root. The script builds `public/index.html` and then invokes Wrangler.
 

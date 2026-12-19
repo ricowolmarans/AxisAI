@@ -100,8 +100,10 @@ function groqResult(reply = "mock reply") {
 async function invokeBody(handler, body, fetchImpl) {
   const originalFetch = global.fetch;
   const originalKey = process.env.GROQ_API_KEY;
+  const originalGeminiKey = process.env.GEMINI_API_KEY;
   global.fetch = fetchImpl;
   process.env.GROQ_API_KEY = "groq-test-key";
+  process.env.GEMINI_API_KEY = "gemini-test-key";
   try {
     return await handler({
       httpMethod: "POST",
@@ -112,6 +114,8 @@ async function invokeBody(handler, body, fetchImpl) {
     global.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = originalKey;
+    if (originalGeminiKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = originalGeminiKey;
   }
 }
 
@@ -305,19 +309,18 @@ test("attached and connected data remain in a lower-priority user message, not s
   }
 });
 
-test("Gemini chat uses the owner-scoped key and the selected model", async () => {
-  const { handler, queryCalls } = loadChat({ rows: [{ user_id: USER.id, service: "gemini", access_token: "gemini-owner-key" }] });
+test("Gemini chat uses the deployment key and selected model without reading account Gemini credentials", async () => {
+  const { handler, queryCalls } = loadChat({ rows: [{ user_id: USER.id, service: "gemini", access_token: "stale-account-key" }] });
   const requests = [];
   const result = await invoke(handler, "Explain photosynthesis", async (url, options = {}) => {
     requests.push({ url, options });
     assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent");
-    assert.equal(options.headers["x-goog-api-key"], "gemini-owner-key");
+    assert.equal(options.headers["x-goog-api-key"], "gemini-test-key");
     return response({ candidates: [{ content: { parts: [{ text: "Plants convert light into chemical energy." }] } }] });
   }, { provider: "gemini", model: "gemini-4-neon" });
 
   assert.equal(result.statusCode, 200);
-  assert.deepEqual(queryCalls[0].query.eqCalls, [["user_id", USER.id]]);
-  assert.deepEqual(queryCalls[0].query.inCalls, [["service", ["gemini"]]]);
+  assert.equal(queryCalls.length, 0, "Gemini-only chats do not query integration_tokens");
   assert.equal(requests.length, 1);
   assert.equal(JSON.parse(result.body).reply, "Plants convert light into chemical energy.");
 });
@@ -325,7 +328,6 @@ test("Gemini chat uses the owner-scoped key and the selected model", async () =>
 test("Gemini chat sends owned image bytes as inlineData", async () => {
   const imageId = "123e4567-e89b-42d3-a456-426614174000";
   const { handler } = loadChat({ rowsByTable: {
-    integration_tokens: [{ user_id: USER.id, service: "gemini", access_token: "gemini-owner-key" }],
     uploaded_files: [{ id: imageId, user_id: USER.id, storage_path: `${USER.id}/photo.png`, filename: "photo.png", mime_type: "image/png", size_bytes: 3, kind: "image" }]
   } });
   const requests = [];

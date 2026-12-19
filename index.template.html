@@ -236,7 +236,7 @@ try {
     </div>
 
     <div class="screen" id="screen-integrations">
-      <div class="panel-title">Integrations (saved to your account)</div>
+      <div class="panel-title">Integrations</div>
       <div class="int-list" id="intList"></div>
     </div>
 
@@ -436,9 +436,6 @@ const FIELD_DEFS = {
   slack: [
     { key: "slack_user_token", placeholder: "xoxp-... user token (needs im:read + im:history)", secret: true }
   ],
-  gemini: [
-    { key: "gemini_api_key", placeholder: "Gemini API key", secret: true }
-  ],
   tavily: [
     { key: "tavily_api_key", placeholder: "Tavily Search API key", secret: true }
   ]
@@ -453,7 +450,7 @@ const NOTES = {
   github: "Real GitHub API via OAuth. Popup + a tiny static callback page on this site — register it once as an OAuth App callback URL.",
   notion: "Real Notion API via OAuth. Popup + callback page, same shape as GitHub. Only sees pages/databases you explicitly share with the integration inside Notion.",
   canva: "Real Canva Connect API via OAuth (PKCE). Access expires every ~4hrs and refreshes automatically in the background.",
-  gemini: "Save a Google Gemini API key. It stays server-side; Gemini supports text and image input.",
+  gemini: "Gemini uses the shared server-side GEMINI_API_KEY environment variable. For Netlify, set it in the site's environment variables; it is not stored in your account. Supports text and image input.",
   tavily: "Save a Tavily Search API key. The assistant uses it for web-search requests and cites returned source URLs."
 };
 
@@ -738,6 +735,19 @@ function renderIntegrations(){
     `;
   }).join('');
 
+  const geminiCard = `
+    <div class="int-row">
+      <div class="int-row-top">
+        <div class="int-name">${LABELS.gemini}</div>
+        <div class="int-status">Deployment environment</div>
+      </div>
+      <div class="int-actions"><button class="btn-sm" data-test="gemini">Test Live Connection</button></div>
+      <div class="int-status" id="status_gemini"></div>
+      <div class="note">${NOTES.gemini}</div>
+      <div class="data-preview" id="preview_gemini" style="display:none;"></div>
+    </div>
+  `;
+
   const oauthCard = (service, connectFn) => {
     const acc = accountStatus[service];
     const connected = acc?.status === 'connected';
@@ -758,7 +768,7 @@ function renderIntegrations(){
     `;
   };
 
-  list.innerHTML = plainCards + oauthCard('gmail') + oauthCard('microsoft') + oauthCard('github') + oauthCard('notion') + oauthCard('canva');
+  list.innerHTML = plainCards + geminiCard + oauthCard('gmail') + oauthCard('microsoft') + oauthCard('github') + oauthCard('notion') + oauthCard('canva');
   updateIntegrationLabels();
 
   [['gmail', connectGmail], ['microsoft', connectMicrosoft], ['github', connectGithub], ['notion', connectNotion], ['canva', connectCanva]].forEach(([service, connectFn]) => {
