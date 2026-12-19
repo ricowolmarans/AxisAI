@@ -35,6 +35,9 @@ function makeElement(id = "") {
     removeEventListener(type, handler) {
       this.listeners[type] = (this.listeners[type] || []).filter(fn => fn !== handler);
     },
+    dispatch(type) {
+      return Promise.all((this.listeners[type] || []).map(handler => handler({ target: this })));
+    },
     click() {
       for (const handler of this.listeners.click || []) handler({ target: this });
     }
@@ -45,9 +48,11 @@ function makeContext({ fetchImpl = async () => ({ ok: true, status: 200, async j
   const elements = new Map();
   const statusElements = [];
   let integrationRows = [];
+  let profileData = null;
+  const profileUpdates = [];
   const ids = [
     "configError", "loginBtn", "signupBtn", "loginScreen", "appShell", "userGreeting",
-    "settingsEmail", "logoutBtn", "hamburger", "sbClose", "overlay", "sidebar", "themeToggle",
+    "settingsEmail", "modelProvider", "defaultModelSelect", "modelSettingsStatus", "logoutBtn", "hamburger", "sbClose", "overlay", "sidebar", "themeToggle",
     "intList", "chatBody", "chatMessages", "attachPreview", "fileInput", "attachBtn", "chatInput",
     "sendBtn", "newChatBtn", "modelInput", "loginEmail", "loginPassword", "loginNote"
   ];
@@ -87,13 +92,18 @@ function makeContext({ fetchImpl = async () => ({ ok: true, status: 200, async j
             signUp: async () => ({ data: { session: null }, error: null }),
             signOut: async () => ({ error: null })
           },
-          from() {
-            return {
+          from(table) {
+            const query = {
               select() { return this; },
               eq() { return this; },
-              maybeSingle: async () => ({ data: null }),
+              maybeSingle: async () => ({ data: profileData, error: null }),
+              update(payload) {
+                profileUpdates.push({ table, payload });
+                return { eq: async () => ({ error: null }) };
+              },
               then(resolve) { return Promise.resolve({ data: integrationRows, error: null }).then(resolve); }
             };
+            return query;
           }
         };
       }
@@ -128,7 +138,7 @@ function makeContext({ fetchImpl = async () => ({ ok: true, status: 200, async j
   vm.createContext(context);
   for (const script of INLINE_SCRIPTS) {
     const harnessScript = script.includes("loadIntegrations")
-      ? script.replace(/\n}\s*\/\/ end CONFIG_ERROR guard\s*$/, "\nglobalThis.__frontendTestExports = { loadIntegrations, updateIntegrationLabels };\n} // end CONFIG_ERROR guard")
+      ? script.replace(/\n}\s*\/\/ end CONFIG_ERROR guard\s*$/, "\nglobalThis.__frontendTestExports = { loadIntegrations, updateIntegrationLabels, loadAccountAiPreferences, persistAccountAiPreferences };\n} // end CONFIG_ERROR guard")
       : script;
     vm.runInContext(harnessScript, context, { filename: "index.template.html" });
   }
@@ -142,6 +152,8 @@ function makeContext({ fetchImpl = async () => ({ ok: true, status: 200, async j
     intervals,
     timeouts,
     setIntegrationRows(rows) { integrationRows = rows; },
+    setProfileData(data) { profileData = data; },
+    profileUpdates,
     tickIntervals() { for (const token of [...intervals]) token.fn(); },
     fireMessage(event) { for (const handler of [...messageListeners]) handler(event); }
   };
@@ -265,4 +277,31 @@ test("integration status labels use textContent and show saved failed and unveri
     assert.equal(failed.innerHTML, "");
     assert.equal(unverified.innerHTML, "");
   });
+});
+
+test("provider and default model are separate saved account preferences, and model defaults are provider-specific", async () => {
+  const harness = makeContext();
+  harness.setProfileData({
+    ai_provider: "gemini",
+    ai_models: { groq: "openai/gpt-oss-20b", gemini: "gemini-3.8-flash" }
+  });
+  vm.runInContext("session = { user: { id: 'owner-123' } }", harness.context);
+  await vm.runInContext("__frontendTestExports.loadAccountAiPreferences()", harness.context);
+  assert.equal(harness.elements.get("modelProvider").value, "gemini");
+  assert.equal(harness.elements.get("defaultModelSelect").value, "gemini-3.8-flash");
+  assert.equal(harness.elements.get("modelInput").value, "gemini-3.8-flash");
+
+  harness.elements.get("defaultModelSelect").value = "gemini-helium";
+  await harness.elements.get("defaultModelSelect").dispatch("change");
+  assertVmObject(harness.profileUpdates.at(-1), {
+    table: "profiles",
+    payload: { ai_models: { groq: "openai/gpt-oss-20b", gemini: "gemini-helium" } }
+  });
+  assert.equal(harness.profileUpdates.at(-1).payload.ai_provider, undefined, "saving the model does not overwrite the provider preference");
+
+  harness.elements.get("modelProvider").value = "groq";
+  await harness.elements.get("modelProvider").dispatch("change");
+  assertVmObject(harness.profileUpdates.at(-1), { table: "profiles", payload: { ai_provider: "groq" } });
+  assert.equal(harness.elements.get("defaultModelSelect").value, "openai/gpt-oss-20b", "switching provider restores that provider's saved model");
+  assert.equal(harness.elements.get("modelInput").value, "openai/gpt-oss-20b", "the Home model field seeds a new chat from the selected provider default");
 });

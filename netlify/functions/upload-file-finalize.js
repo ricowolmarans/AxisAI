@@ -9,6 +9,7 @@
 // bytes server-side, and only for the kinds that need a preview.
 const { verifyUser, supabaseAdmin, CORS } = require("./lib/supabaseAdmin");
 const { classifyFile, extractZipSummary } = require("./lib/fileProcessing");
+const MAX_IMAGE_BYTES = 20 * 1024 * 1024;
 
 exports.handler = async (event) => {
   if (event.httpMethod !== "POST") return { statusCode: 405, headers: CORS, body: JSON.stringify({ error: "Method not allowed" }) };
@@ -30,6 +31,30 @@ exports.handler = async (event) => {
 
   try {
     let extractedSummary = null;
+    let verifiedImageSize = null;
+
+    // For images, trust the stored object's server-reported size rather than
+    // the browser's `size` field; chat later uses this value to enforce the
+    // provider-specific image limit before creating a signed URL.
+    if (kind === "image") {
+      const objectName = storagePath.slice(`${user.id}/`.length);
+      if (!objectName || objectName.includes("/")) {
+        return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: "Invalid image storage path." }) };
+      }
+      const { data: objects, error: listError } = await supabaseAdmin.storage
+        .from("uploads")
+        .list(user.id, { limit: 100, search: objectName });
+      if (listError) throw new Error(`Couldn't verify stored image metadata: ${listError.message}`);
+      const storedObject = (objects || []).find(object => object.id && object.name === objectName);
+      const actualSize = Number(storedObject?.metadata?.size ?? storedObject?.metadata?.contentLength);
+      if (!storedObject || !Number.isSafeInteger(actualSize) || actualSize <= 0) {
+        return { statusCode: 400, headers: CORS, body: JSON.stringify({ error: "Could not verify the uploaded image size. Please re-upload it." }) };
+      }
+      if (actualSize > MAX_IMAGE_BYTES) {
+        return { statusCode: 413, headers: CORS, body: JSON.stringify({ error: "Images must be 20 MB or smaller." }) };
+      }
+      verifiedImageSize = actualSize;
+    }
 
     // Only pull bytes back down for kinds that actually need a text/zip
     // preview. Images are sent to vision with the user's chat prompt; "other"
@@ -62,7 +87,7 @@ exports.handler = async (event) => {
         storage_path: storagePath,
         filename,
         mime_type: mimeType,
-        size_bytes: size || null,
+        size_bytes: kind === "image" ? verifiedImageSize : (size || null),
         kind,
         extracted_summary: extractedSummary
       })

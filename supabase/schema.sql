@@ -11,6 +11,8 @@ create table if not exists public.profiles (
   id uuid references auth.users(id) on delete cascade primary key,
   full_name text,
   avatar_url text,
+  ai_provider text not null default 'groq' check (ai_provider in ('groq','gemini')),
+  ai_models jsonb not null default '{"groq":"openai/gpt-oss-120b","gemini":"gemini-4-neon"}'::jsonb,
   created_at timestamptz default now(),
   updated_at timestamptz default now()
 );
@@ -46,7 +48,7 @@ create trigger on_auth_user_created
 create table if not exists public.connected_accounts (
   id uuid default gen_random_uuid() primary key,
   user_id uuid references auth.users(id) on delete cascade not null,
-  service text not null check (service in ('canvas','gmail','microsoft','slack','github','notion','canva')),
+  service text not null check (service in ('canvas','gmail','microsoft','slack','github','notion','canva','gemini','tavily')),
   status text not null default 'not_connected' check (status in ('connected','not_connected','error')),
   account_label text,           -- e.g. email address or Canvas domain — safe to show
   connected_at timestamptz,
@@ -73,7 +75,7 @@ create policy "Users manage their own connected accounts"
 create table if not exists public.integration_tokens (
   id uuid default gen_random_uuid() primary key,
   user_id uuid references auth.users(id) on delete cascade not null,
-  service text not null check (service in ('canvas','gmail','microsoft','slack','github','notion','canva')),
+  service text not null check (service in ('canvas','gmail','microsoft','slack','github','notion','canva','gemini','tavily')),
   access_token text,
   refresh_token text,
   extra jsonb default '{}'::jsonb,  -- e.g. { "canvas_domain": "school.instructure.com" }

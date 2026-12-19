@@ -9,7 +9,8 @@ function response(body, status = 200) {
   return {
     ok: status >= 200 && status < 300,
     status,
-    async json() { return body; }
+    async json() { return body; },
+    async arrayBuffer() { return new Uint8Array([1, 2, 3]).buffer; }
   };
 }
 
@@ -26,13 +27,18 @@ function queryResult(result) {
   return query;
 }
 
-function makeSupabaseMock({ rows = [], queryCalls }) {
+function makeSupabaseMock({ rows = [], rowsByTable = {}, queryCalls }) {
   return {
     supabaseAdmin: {
       from(table) {
-        const query = queryResult({ data: rows, error: null });
+        const query = queryResult({ data: rowsByTable[table] || rows, error: null });
         queryCalls.push({ table, query });
         return query;
+      },
+      storage: {
+        from() {
+          return { createSignedUrl: async () => ({ data: { signedUrl: "https://storage.example.test/signed-image" }, error: null }) };
+        }
       }
     },
     verifyUser: async () => USER,
@@ -40,11 +46,11 @@ function makeSupabaseMock({ rows = [], queryCalls }) {
   };
 }
 
-function loadChat({ rows = [], googleToken = "google-access", microsoftToken = "microsoft-access", canvaToken = "canva-access" } = {}) {
+function loadChat({ rows = [], rowsByTable = {}, googleToken = "google-access", microsoftToken = "microsoft-access", canvaToken = "canva-access" } = {}) {
   const queryCalls = [];
   const calls = { google: [], microsoft: [], canva: [], normalizedCanvas: [] };
   const mocks = {
-    "./lib/supabaseAdmin": makeSupabaseMock({ rows, queryCalls }),
+    "./lib/supabaseAdmin": makeSupabaseMock({ rows, rowsByTable, queryCalls }),
     "./lib/google": {
       getGoogleAccessToken: async refreshToken => {
         calls.google.push(refreshToken);
@@ -91,7 +97,7 @@ function groqResult(reply = "mock reply") {
   return response({ choices: [{ message: { content: reply } }] });
 }
 
-async function invoke(handler, message, fetchImpl) {
+async function invokeBody(handler, body, fetchImpl) {
   const originalFetch = global.fetch;
   const originalKey = process.env.GROQ_API_KEY;
   global.fetch = fetchImpl;
@@ -100,13 +106,17 @@ async function invoke(handler, message, fetchImpl) {
     return await handler({
       httpMethod: "POST",
       headers: { authorization: "Bearer session-token" },
-      body: JSON.stringify({ messages: [{ role: "user", content: message }], model: "llama-test" })
+      body: JSON.stringify(body)
     });
   } finally {
     global.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.GROQ_API_KEY;
     else process.env.GROQ_API_KEY = originalKey;
   }
+}
+
+async function invoke(handler, message, fetchImpl, overrides = {}) {
+  return invokeBody(handler, { messages: [{ role: "user", content: message }], model: "llama-test", ...overrides }, fetchImpl);
 }
 
 function parseGroqRequest(requests) {
@@ -293,4 +303,69 @@ test("attached and connected data remain in a lower-priority user message, not s
     global.fetch = originalFetch;
     if (originalKey === undefined) delete process.env.GROQ_API_KEY; else process.env.GROQ_API_KEY = originalKey;
   }
+});
+
+test("Gemini chat uses the owner-scoped key and the selected model", async () => {
+  const { handler, queryCalls } = loadChat({ rows: [{ user_id: USER.id, service: "gemini", access_token: "gemini-owner-key" }] });
+  const requests = [];
+  const result = await invoke(handler, "Explain photosynthesis", async (url, options = {}) => {
+    requests.push({ url, options });
+    assert.equal(url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-4-neon:generateContent");
+    assert.equal(options.headers["x-goog-api-key"], "gemini-owner-key");
+    return response({ candidates: [{ content: { parts: [{ text: "Plants convert light into chemical energy." }] } }] });
+  }, { provider: "gemini", model: "gemini-4-neon" });
+
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(queryCalls[0].query.eqCalls, [["user_id", USER.id]]);
+  assert.deepEqual(queryCalls[0].query.inCalls, [["service", ["gemini"]]]);
+  assert.equal(requests.length, 1);
+  assert.equal(JSON.parse(result.body).reply, "Plants convert light into chemical energy.");
+});
+
+test("Gemini chat sends owned image bytes as inlineData", async () => {
+  const imageId = "123e4567-e89b-42d3-a456-426614174000";
+  const { handler } = loadChat({ rowsByTable: {
+    integration_tokens: [{ user_id: USER.id, service: "gemini", access_token: "gemini-owner-key" }],
+    uploaded_files: [{ id: imageId, user_id: USER.id, storage_path: `${USER.id}/photo.png`, filename: "photo.png", mime_type: "image/png", size_bytes: 3, kind: "image" }]
+  } });
+  const requests = [];
+  const result = await invokeBody(handler, {
+    messages: [{ role: "user", content: "Describe this image", imageIds: [imageId] }],
+    model: "gemini-4-neon", provider: "gemini"
+  }, async (url, options = {}) => {
+    requests.push({ url, options });
+    if (url === "https://storage.example.test/signed-image") return response({});
+    assert.match(url, /generativelanguage\.googleapis\.com\/v1beta\/models\/gemini-4-neon:generateContent$/);
+    return response({ candidates: [{ content: { parts: [{ text: "A test image." }] } }] });
+  });
+
+  assert.equal(result.statusCode, 200);
+  const gemini = requests.find(item => item.url.includes("generativelanguage.googleapis.com"));
+  const payload = JSON.parse(gemini.options.body);
+  assert.deepEqual(payload.contents[0].parts[1].inlineData, { mimeType: "image/png", data: "AQID" });
+});
+
+test("search-oriented chat requests add bounded Tavily sources to model context", async () => {
+  const { handler, queryCalls } = loadChat({ rows: [{ user_id: USER.id, service: "tavily", access_token: "tavily-owner-key" }] });
+  const requests = [];
+  const result = await invoke(handler, "Search the web for recent lunar mission launches", async (url, options = {}) => {
+    requests.push({ url, options });
+    if (url === "https://api.tavily.com/search") {
+      assert.equal(options.headers.Authorization, "Bearer tavily-owner-key");
+      const payload = JSON.parse(options.body);
+      assert.equal(payload.query, "recent lunar mission launches");
+      assert.equal(payload.search_depth, "basic");
+      assert.equal(payload.max_results, 5);
+      return response({ results: [{ title: "Space news", url: "https://example.test/moon", content: "A recent lunar mission launch excerpt." }] });
+    }
+    return groqResult("Here is the latest update: [Space news](https://example.test/moon)");
+  });
+
+  assert.equal(result.statusCode, 200);
+  assert.deepEqual(queryCalls[0].query.inCalls, [["service", ["tavily"]]]);
+  assert.equal(JSON.parse(result.body).usedContext, true);
+  const groq = parseGroqRequest(requests);
+  assert.match(groq.messages[1].content, /https:\/\/example\.test\/moon/);
+  assert.match(groq.messages[1].content, /recent lunar mission launches/);
+  assert.match(groq.messages[0].content, /cite relevant sources with Markdown links/);
 });

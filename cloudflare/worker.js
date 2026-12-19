@@ -5,6 +5,7 @@ import canvas from "../netlify/functions/canvas.js";
 import chat from "../netlify/functions/chat.js";
 import githubOAuthExchange from "../netlify/functions/github-oauth-exchange.js";
 import github from "../netlify/functions/github.js";
+import gemini from "../netlify/functions/gemini.js";
 import gmail from "../netlify/functions/gmail.js";
 import googleOAuthExchange from "../netlify/functions/google-oauth-exchange.js";
 import msOAuthExchange from "../netlify/functions/ms-oauth-exchange.js";
@@ -13,6 +14,7 @@ import notion from "../netlify/functions/notion.js";
 import outlook from "../netlify/functions/outlook.js";
 import saveCredentials from "../netlify/functions/save-credentials.js";
 import slack from "../netlify/functions/slack.js";
+import tavily from "../netlify/functions/tavily.js";
 import teams from "../netlify/functions/teams.js";
 import uploadFileFinalize from "../netlify/functions/upload-file-finalize.js";
 import uploadFileInit from "../netlify/functions/upload-file-init.js";
@@ -25,6 +27,7 @@ const handlers = {
   chat: chat.handler,
   "github-oauth-exchange": githubOAuthExchange.handler,
   github: github.handler,
+  gemini: gemini.handler,
   gmail: gmail.handler,
   "google-oauth-exchange": googleOAuthExchange.handler,
   "ms-oauth-exchange": msOAuthExchange.handler,
@@ -33,6 +36,7 @@ const handlers = {
   outlook: outlook.handler,
   "save-credentials": saveCredentials.handler,
   slack: slack.handler,
+  tavily: tavily.handler,
   teams: teams.handler,
   "upload-file-finalize": uploadFileFinalize.handler,
   "upload-file-init": uploadFileInit.handler

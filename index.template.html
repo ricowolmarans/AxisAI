@@ -156,6 +156,8 @@ try {
 
   .settings-list{padding:12px 20px;max-width:640px;display:flex;flex-direction:column;gap:10px;}
   .settings-row{display:flex;justify-content:space-between;align-items:center;background:var(--panel);border:1px solid var(--line);padding:14px 16px;font-size:13px;gap:10px;}
+  .settings-row select{background:var(--bg);border:1px solid var(--line);color:var(--text);font:12px 'Share Tech Mono',monospace;padding:8px;max-width:60%;}
+  .settings-note{font-size:11px;color:var(--dim);line-height:1.5;margin:0 4px 4px;}
 
   ::-webkit-scrollbar{width:6px;}
   ::-webkit-scrollbar-thumb{background:var(--line);}
@@ -208,7 +210,7 @@ try {
     <div class="topbar">
       <div class="hamburger" id="hamburger">☰</div>
       <div class="model-config">
-        <input type="text" class="model-input" id="modelInput" value="openai/gpt-oss-120b" placeholder="Groq model ID" title="Text uses this Groq model. Image messages automatically use qwen/qwen3.8-27b.">
+        <input type="text" class="model-input" id="modelInput" value="openai/gpt-oss-120b" placeholder="Model ID" title="Editable model ID for the current chat. New chats start with your account default.">
       </div>
       <div class="top-controls">
         <div class="icon-btn" id="themeToggle" title="Dark/Light">◐</div>
@@ -242,6 +244,9 @@ try {
       <div class="panel-title">Settings</div>
       <div class="settings-list">
         <div class="settings-row"><span>Theme</span><span style="color:var(--dim)">Black Minimalist</span></div>
+        <div class="settings-row"><span>Default provider</span><select id="modelProvider" aria-label="Default provider"><option value="groq">Groq</option><option value="gemini">Google Gemini</option></select></div>
+        <div class="settings-row"><span>Default model</span><select id="defaultModelSelect" aria-label="Default model"></select></div>
+        <div class="settings-note" id="modelSettingsStatus">Provider and model defaults are saved to your account and used for new chats. The Home model ID remains editable.</div>
         <div class="settings-row"><span>Logged in as</span><span style="color:var(--dim)" id="settingsEmail"></span></div>
         <div class="settings-row"><span>Credential storage</span><span style="color:var(--dim)">Supabase (RLS — only your account can read/write it)</span></div>
         <div class="settings-row"><span>Backend</span><span style="color:var(--dim)">Netlify Functions / Cloudflare Worker</span></div>
@@ -261,6 +266,95 @@ if (CONFIG_ERROR) {
 // ==================== AUTH ====================
 const loginScreen = document.getElementById('loginScreen');
 const appShell = document.getElementById('appShell');
+const AI_MODEL_OPTIONS = {
+  groq: [
+    { value: 'openai/gpt-oss-120b', label: 'GPT-OSS 120B' },
+    { value: 'openai/gpt-oss-20b', label: 'GPT-OSS 20B' },
+    { value: 'llama-3.3-70b-versatile', label: 'Llama 3.3 70B' },
+    { value: 'llama-3.1-8b-instant', label: 'Llama 3.1 8B Instant' }
+  ],
+  gemini: [
+    { value: 'gemini-4-neon', label: 'Gemini 4 Neon' },
+    { value: 'gemini-4-carbon', label: 'Gemini 4 Carbon' },
+    { value: 'gemini-helium', label: 'Gemini Helium' },
+    { value: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash' }
+  ]
+};
+const DEFAULT_AI_MODELS = { groq: 'openai/gpt-oss-120b', gemini: 'gemini-4-neon' };
+let accountAiSettings = { provider: 'groq', models: { ...DEFAULT_AI_MODELS } };
+let currentChatId = null;
+let currentMessages = [];
+
+function savedModel(provider){
+  return accountAiSettings.models[provider] || DEFAULT_AI_MODELS[provider];
+}
+function renderDefaultModelOptions(){
+  const provider = accountAiSettings.provider;
+  const options = AI_MODEL_OPTIONS[provider] || AI_MODEL_OPTIONS.groq;
+  const select = document.getElementById('defaultModelSelect');
+  select.innerHTML = options.map(option => `<option value="${option.value}">${option.label}</option>`).join('');
+  select.value = savedModel(provider);
+  const modelInput = document.getElementById('modelInput');
+  modelInput.placeholder = (provider === 'gemini' ? 'Gemini' : 'Groq') + ' model ID';
+  modelInput.title = 'Editable model ID for the current chat. New chats start with your account default.';
+}
+function updateSettingsStatus(message, state){
+  const status = document.getElementById('modelSettingsStatus');
+  status.textContent = message;
+  status.className = 'settings-note' + (state ? ' ' + state : '');
+}
+async function loadAccountAiPreferences(){
+  let data = null;
+  try {
+    const result = await sb.from('profiles').select('ai_provider,ai_models').eq('id', session.user.id).maybeSingle();
+    data = result.data;
+    if (result.error) updateSettingsStatus('Could not load account defaults: ' + result.error.message, 'err');
+  } catch (error) {
+    updateSettingsStatus('Could not load account defaults: ' + error.message, 'err');
+  }
+  const provider = data?.ai_provider === 'gemini' ? 'gemini' : 'groq';
+  const models = data?.ai_models && typeof data.ai_models === 'object' ? data.ai_models : {};
+  accountAiSettings = {
+    provider,
+    models: {
+      groq: AI_MODEL_OPTIONS.groq.some(option => option.value === models.groq) ? models.groq : DEFAULT_AI_MODELS.groq,
+      gemini: AI_MODEL_OPTIONS.gemini.some(option => option.value === models.gemini) ? models.gemini : DEFAULT_AI_MODELS.gemini
+    }
+  };
+  document.getElementById('modelProvider').value = provider;
+  renderDefaultModelOptions();
+  if (!currentChatId) document.getElementById('modelInput').value = savedModel(provider);
+}
+async function persistAccountAiPreferences(changes){
+  const previous = { provider: accountAiSettings.provider, models: { ...accountAiSettings.models } };
+  const next = { provider: accountAiSettings.provider, models: { ...accountAiSettings.models } };
+  if (changes.ai_provider) next.provider = changes.ai_provider;
+  if (changes.ai_models) next.models = { ...changes.ai_models };
+  accountAiSettings = next;
+  document.getElementById('modelProvider').value = next.provider;
+  renderDefaultModelOptions();
+  if (!currentChatId) document.getElementById('modelInput').value = savedModel(next.provider);
+  const { error } = await sb.from('profiles').update(changes).eq('id', session.user.id);
+  if (error) {
+    accountAiSettings = previous;
+    document.getElementById('modelProvider').value = previous.provider;
+    renderDefaultModelOptions();
+    if (!currentChatId) document.getElementById('modelInput').value = savedModel(previous.provider);
+    updateSettingsStatus('Could not save account defaults: ' + error.message, 'err');
+    return false;
+  }
+  updateSettingsStatus('Account defaults saved. New chats will use these settings.');
+  return true;
+}
+
+document.getElementById('modelProvider').addEventListener('change', async event => {
+  const provider = event.target.value === 'gemini' ? 'gemini' : 'groq';
+  await persistAccountAiPreferences({ ai_provider: provider });
+});
+document.getElementById('defaultModelSelect').addEventListener('change', async event => {
+  const provider = accountAiSettings.provider;
+  await persistAccountAiPreferences({ ai_models: { ...accountAiSettings.models, [provider]: event.target.value } });
+});
 
 document.getElementById('loginBtn').addEventListener('click', async () => {
   const email = document.getElementById('loginEmail').value.trim();
@@ -291,6 +385,7 @@ sb.auth.onAuthStateChange((_event, newSession) => {
     appShell.classList.add('active');
     document.getElementById('userGreeting').textContent = session.user.email.split('@')[0];
     document.getElementById('settingsEmail').textContent = session.user.email;
+    loadAccountAiPreferences();
     sb.from('profiles').select('full_name').eq('id', session.user.id).maybeSingle().then(({ data }) => {
       if (data?.full_name) document.getElementById('userGreeting').textContent = data.full_name;
     });
@@ -340,10 +435,16 @@ const FIELD_DEFS = {
   ],
   slack: [
     { key: "slack_user_token", placeholder: "xoxp-... user token (needs im:read + im:history)", secret: true }
+  ],
+  gemini: [
+    { key: "gemini_api_key", placeholder: "Gemini API key", secret: true }
+  ],
+  tavily: [
+    { key: "tavily_api_key", placeholder: "Tavily Search API key", secret: true }
   ]
 };
 
-const LABELS = { canvas: "Canvas LMS", slack: "Slack DMs", gmail: "Gmail", microsoft: "Microsoft / Outlook", github: "GitHub", notion: "Notion", canva: "Canva" };
+const LABELS = { canvas: "Canvas LMS", slack: "Slack DMs", gemini: "Google Gemini", tavily: "Tavily Search", gmail: "Gmail", microsoft: "Microsoft / Outlook", github: "GitHub", notion: "Notion", canva: "Canva" };
 const NOTES = {
   canvas: "Real REST call. Domain + personal access token from Canvas → Account → Settings.",
   slack: "Needs a Slack USER token (xoxp-, not xoxb-) with im:read to list direct messages and im:history to read their messages.",
@@ -351,7 +452,9 @@ const NOTES = {
   microsoft: "Real Microsoft Graph API via OAuth. Uses a popup + a tiny static callback page on this same site — one URL to register in Azure, nothing else to host.",
   github: "Real GitHub API via OAuth. Popup + a tiny static callback page on this site — register it once as an OAuth App callback URL.",
   notion: "Real Notion API via OAuth. Popup + callback page, same shape as GitHub. Only sees pages/databases you explicitly share with the integration inside Notion.",
-  canva: "Real Canva Connect API via OAuth (PKCE). Access expires every ~4hrs and refreshes automatically in the background."
+  canva: "Real Canva Connect API via OAuth (PKCE). Access expires every ~4hrs and refreshes automatically in the background.",
+  gemini: "Save a Google Gemini API key. It stays server-side; Gemini supports text and image input.",
+  tavily: "Save a Tavily Search API key. The assistant uses it for web-search requests and cites returned source URLs."
 };
 
 let accountStatus = {}; // keyed by service: { status, account_label, last_sync_at, last_sync_status }
@@ -412,6 +515,14 @@ const testers = {
   canva: async () => {
     const data = await callApi("canva");
     return { msg: `Connected as ${data.profile?.display_name || "user"}.`, preview: JSON.stringify(data, null, 2).slice(0, 400) };
+  },
+  gemini: async () => {
+    const data = await callApi("gemini?model=" + encodeURIComponent(savedModel('gemini')));
+    return { msg: `Gemini responded with ${data.model}.`, preview: JSON.stringify(data, null, 2).slice(0, 400) };
+  },
+  tavily: async () => {
+    const data = await callApi("tavily");
+    return { msg: `Tavily search returned ${data.resultCount || 0} results.`, preview: JSON.stringify(data, null, 2).slice(0, 400) };
   }
 };
 
@@ -714,9 +825,6 @@ const chatBody = document.getElementById('chatBody');
 const chatMessages = document.getElementById('chatMessages');
 const chatInput = document.getElementById('chatInput');
 
-let currentChatId = null;
-let currentMessages = []; // [{role, content}] for the active chat, sent as history each request
-
 function showGreeting(){
   chatMessages.innerHTML = '';
   chatMessages.style.display = 'none';
@@ -953,6 +1061,7 @@ document.getElementById('newChatBtn').addEventListener('click', async () => {
   if (error) { alert('Couldn\'t create chat: ' + error.message); return; }
   currentChatId = data.id;
   currentMessages = [];
+  document.getElementById('modelInput').value = savedModel(accountAiSettings.provider);
   showGreeting();
   loadChatList();
   closeSidebar();
@@ -1022,7 +1131,7 @@ async function uploadOneFile(file){
 
     Object.assign(attachment, { id: data.id, storagePath: data.storagePath, kind: data.kind, summary: data.extractedSummary, status: 'ready' });
 
-    // Images are sent directly with the user's chat prompt to Groq vision.
+    // Images are sent directly with the user's chat prompt to the selected vision provider.
     // Avoid a separate caption request that would process each image twice.
   } catch (e) {
     attachment.status = 'error';
@@ -1070,7 +1179,7 @@ async function handleSend(){
     .filter(file => file.status === 'ready' && file.kind === 'image' && file.id)
     .map(file => file.id);
   if (imageIds.length > 3) {
-    renderMessage('ai', 'Groq vision supports up to 3 images in one message. Remove extra images and try again.');
+    renderMessage('ai', 'Vision supports up to 3 images in one message. Remove extra images and try again.');
     return;
   }
   const displayText = text || (imageIds.length
@@ -1080,7 +1189,7 @@ async function handleSend(){
   const requestMessages = [...currentMessages, userMessage].slice(-20);
   const hasImages = requestMessages.some(message => message.role === 'user' && Array.isArray(message.imageIds) && message.imageIds.length > 0);
   const modelInput = document.getElementById('modelInput');
-  const modelId = hasImages ? GROQ_IMAGE_MODEL : modelInput.value.trim();
+  const modelId = hasImages && accountAiSettings.provider === 'groq' ? GROQ_IMAGE_MODEL : modelInput.value.trim();
   if(!modelId){ modelInput.focus(); return; }
   const fileContext = buildFileContext();
 
@@ -1106,7 +1215,7 @@ async function handleSend(){
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${session.access_token}`
       },
-      body: JSON.stringify({ messages: currentMessages.slice(-20), model: modelId, fileContext })
+      body: JSON.stringify({ messages: currentMessages.slice(-20), model: modelId, provider: accountAiSettings.provider, fileContext })
     });
     const data = await res.json();
     if(!res.ok) throw new Error(data.error || 'Request failed');

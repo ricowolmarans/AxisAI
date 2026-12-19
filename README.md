@@ -1,13 +1,15 @@
 # AxisAI — Netlify and Cloudflare deployment options
 
-AxisAI is a single-page AI workspace for chat, conversation history, file attachments, and connected services. This update keeps the existing dark/teal visual design and Supabase setup, uses Groq for chat, and retains separate Cloudflare Workers and Netlify deployment options.
+AxisAI is a single-page AI workspace for chat, conversation history, file attachments, and connected services. It keeps the existing dark/teal visual design and Supabase setup, supports Groq and Google Gemini chat, adds Tavily web search, and retains separate Cloudflare Workers and Netlify deployment options.
 
 Both hosts use the same Supabase project and the same API handler source. Deploying one does not deploy the other; each has its own configuration and environment variables.
 
 ## What is included
 
-- Sign-in, saved chats, Groq AI chat, and the existing integration cards for Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
-- Private file uploads directly to the Supabase `uploads` Storage bucket using a signed upload URL, followed by server-side metadata processing. Image-bearing messages go to Groq's vision model; text and ZIP summaries continue to feed chat context.
+- Sign-in, saved chats, Groq/Gemini AI chat, and integration cards for Gemini and Tavily alongside Canvas, Gmail, Microsoft/Outlook and Teams, Slack, GitHub, Notion, and Canva.
+- Private file uploads directly to the Supabase `uploads` Storage bucket using a signed upload URL, followed by server-side metadata processing. Image-bearing messages can use Gemini vision or Groq's vision model; text and ZIP summaries continue to feed chat context.
+- Separate account-level default-provider and default-model controls in Settings. A default model is remembered for each provider; new chats start with the selected provider's model. The Home model ID field remains editable for the current chat.
+- Search-oriented requests use Tavily for a bounded set of web results; the assistant is instructed to cite the returned source URLs.
 - Netlify Functions using `netlify.toml` and `/api/*` redirects.
 - Cloudflare Workers with Static Assets using `wrangler.jsonc`; the Worker routes `/api/*` to the same handler modules while static files are served from `public/`.
 - A shared build step that injects public Supabase configuration and OAuth client IDs into the generated `public/index.html`. Service-role keys, provider secrets, and user integration tokens are not injected into the page.
@@ -15,7 +17,7 @@ Both hosts use the same Supabase project and the same API handler source. Deploy
 ## Supabase setup
 
 1. Create or select the Supabase project you want both deployments to use.
-2. Run `supabase/schema.sql` in the Supabase SQL editor. This creates the app tables and RLS policies, including `uploaded_files` and message attachment metadata.
+2. Run `supabase/schema.sql` in the Supabase SQL editor. This creates the app tables and RLS policies, including `uploaded_files`, message attachment metadata, and account AI defaults.
 3. Create a **private** Storage bucket named `uploads`. The upload endpoints depend on this bucket.
 4. Restrict the bucket to the caller's own folder. The intended object path is `<user_id>/<timestamp>-<filename>`. If equivalent policies are not already present, run:
 
@@ -30,9 +32,11 @@ Both hosts use the same Supabase project and the same API handler source. Deploy
 
 The uploaded-file flow is: `/api/upload-file-init` creates a short-lived signed URL, the browser sends the raw file bytes directly to Supabase Storage, and `/api/upload-file-finalize` classifies the file and saves its metadata. This avoids sending base64 file bodies through a serverless function.
 
-For an existing Supabase database, run `supabase/migrations/20261217_add_message_attachments.sql` once to enable image references in saved chat messages. The migration adds an additive JSONB field with an empty-array default; it does not replace or reset the existing Supabase project. The app still supports image viewing in the current turn if this migration has not been applied, but image references will not survive a page reload.
+For an existing Supabase database, apply the additive migrations in `supabase/migrations/`: `20261217_add_message_attachments.sql` enables saved image references; `20261219_add_gemini_tavily_services.sql` extends the supported integration services; and `20261219_add_account_ai_defaults.sql` adds the separate provider and per-provider model preferences. These migrations preserve existing tables and data.
 
-Image messages are sent to Groq using the canonical API model ID `qwen/qwen3.8-27b` (the API identifier is lowercase). Groq's default text model remains editable in the model field; the backend automatically overrides it for any message history that contains an image. The server checks ownership of each uploaded file and creates a short-lived Supabase signed URL for the provider; signed URLs are never saved in chat history. Groq documents a maximum of three images and a 20 MB image-URL request limit. Provider/model usage follows the user's Groq API account.
+The Home model ID field can be edited for the current chat. Settings separately remember the account's default provider and a default model for Groq and for Gemini; starting a new chat loads the selected provider's saved model. Groq image-bearing conversations use the canonical vision model ID `qwen/qwen3.8-27b`; Gemini can receive supported images inline. The server verifies ownership of each uploaded file and creates a short-lived Supabase signed URL; signed URLs are never saved in chat history. Groq image requests are limited to three images and 20 MB combined; Gemini requests are limited to three images and 12 MB combined. Groq chat uses the deployment's server-side `GROQ_API_KEY`, while a user's Gemini key is saved through the Integrations screen and remains server-side.
+
+Gemini is called through its `generateContent` API. Tavily is called only for explicit search/research/web-oriented prompts (or when the user names Tavily), using basic search depth and at most five bounded excerpts. Add each user's Gemini and Tavily API key under **Integrations**; each card has a live test. The chat uses Gemini only when that provider is selected in Settings.
 
 ## Environment variables
 
@@ -44,6 +48,8 @@ The same names are used by both deployment options. Keep local `.env` and `.dev.
 | `SUPABASE_ANON_KEY` | Yes | No | Public browser key |
 | `SUPABASE_SERVICE_ROLE_KEY` | No | Yes | Server-only Supabase access |
 | `GROQ_API_KEY` | No | Yes | Groq chat and image analysis |
+| Gemini API key | No | No | Entered per user in Integrations; stored server-side in Supabase `integration_tokens` |
+| Tavily API key | No | No | Entered per user in Integrations; stored server-side in Supabase `integration_tokens` |
 | `GOOGLE_CLIENT_ID` | Yes | Yes | Gmail OAuth client ID |
 | `GOOGLE_CLIENT_SECRET` | No | Yes | Gmail OAuth secret |
 | `GOOGLE_ALLOWED_ORIGINS` | No | Optional | Comma-separated exact origins for additional Gmail popup deployments; `https://axisai-rico.netlify.app` and local development origins are built in |

@@ -9,7 +9,9 @@ const { normalizeCanvasDomain } = require("./canvas");
 
 const SCHEMAS = {
   canvas: { access_token: "canvas_token", label: (b) => b.canvas_domain },
-  slack:  { access_token: "slack_user_token", label: () => "Slack workspace" }
+  slack:  { access_token: "slack_user_token", label: () => "Slack workspace" },
+  gemini: { access_token: "gemini_api_key", label: () => "Google Gemini" },
+  tavily: { access_token: "tavily_api_key", label: () => "Tavily Search" }
 };
 
 function json(statusCode, value) {
@@ -45,6 +47,7 @@ exports.handler = async (event) => {
     if (typeof tokenValue !== "string" || !tokenValue.trim()) {
       return json(400, { error: "Missing token/credential." });
     }
+    const normalizedToken = tokenValue.trim();
 
     let extra = {};
     let accountLabel = schema.label(body) || null;
@@ -54,7 +57,7 @@ exports.handler = async (event) => {
       accountLabel = canvasDomain;
     }
 
-    await saveServiceToken(user.id, service, { access_token: tokenValue, extra });
+    await saveServiceToken(user.id, service, { access_token: normalizedToken, extra });
     await upsertConnectedAccount(user.id, service, {
       status: "connected",
       account_label: accountLabel,
